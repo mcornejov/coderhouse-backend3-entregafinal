@@ -8,7 +8,7 @@
 # Variables de entorno y credenciales: llegan al contenedor con --env-file o -e
 .env
 **/.env*
-.npmrc
+**/.npmrc
 **/*.pem
 **/*.key
 
@@ -21,6 +21,7 @@
 # Archivos que la aplicación genera al ejecutarse: registros y archivos subidos por usuarios
 **/logs
 **/*.log
+**/*.log.*
 npm-debug.log*
 **/uploads
 
@@ -40,8 +41,8 @@ tests
 **/*~
 **/.DS_Store
 **/Thumbs.db
-.vscode
-.idea
+**/.vscode
+**/.idea
 
 # Documentación, archivos de Docker y lockfiles de otros gestores: no se usan en el contenedor
 **/*.md

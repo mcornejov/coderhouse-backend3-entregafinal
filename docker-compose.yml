@@ -13,16 +13,16 @@ services:
     restart: unless-stopped
     volumes:
       - mongo-data:/data/db
+      - mongo-config:/data/configdb
     # MongoDB tarda unos segundos en aceptar conexiones: el servicio pasa a "healthy" recién
     # cuando responde a un ping, y la API espera ese estado para iniciar
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 5s
+      interval: 10s
       timeout: 5s
       retries: 10
       start_period: 10s
 
-  # API. Su propio health check (GET /health) viene de la imagen: HEALTHCHECK del Dockerfile
   api:
     build: .
     image: shipnow-api
@@ -48,8 +48,17 @@ services:
       # Lo que la API escribe no se pierde al recrear el contenedor
       - api-logs:/app/logs
       - api-uploads:/app/uploads
+    # El mismo health check de la imagen (GET /health), con un intervalo más corto: así
+    # `docker compose ps` muestra pronto si la API quedó "healthy"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 volumes:
   mongo-data:
+  mongo-config:
   api-logs:
   api-uploads:

@@ -8,9 +8,11 @@ node_modules/
 !.env.test.example
 *.pem
 *.key
+.npmrc
 
 # El proyecto fija sus versiones con pnpm-lock.yaml
 package-lock.json
+yarn.lock
 
 # Registros que genera la aplicación: la carpeta se conserva (.gitkeep), su contenido no
 logs/*
@@ -32,6 +34,8 @@ coverage/
 /temp/
 *.tmp
 *.swp
+*.bak
+*.orig
 *~
 
 # Sistema operativo y editor

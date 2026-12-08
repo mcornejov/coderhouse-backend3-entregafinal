@@ -142,6 +142,10 @@ describe('Archivos de Docker y cuidado del repositorio', () => {
       expect(servicio('api')).to.match(/\n {4}depends_on:\n {6}mongo:\n {8}condition: service_healthy\n/);
     });
 
+    it('la API tiene su propio healthcheck, que consulta GET /health', () => {
+      expect(servicio('api')).to.match(/\n {4}healthcheck:\n {6}test: \[.*wget.*:8080\/health"\]/);
+    });
+
     it('entrega a la API todas las variables obligatorias, y el secreto no está escrito en el archivo', () => {
       for (const variable of ['NODE_ENV', 'PORT', 'MONGODB_URI', 'JWT_SECRET']) {
         expect(servicio('api'), variable).to.match(new RegExp(`\\n {6}${variable}: \\S`));
@@ -155,7 +159,7 @@ describe('Archivos de Docker y cuidado del repositorio', () => {
     it('guarda en volúmenes los datos de la base, los registros y los archivos subidos', () => {
       expect(servicio('mongo')).to.include('- mongo-data:/data/db');
       expect(servicio('api')).to.include('- api-logs:/app/logs').and.include('- api-uploads:/app/uploads');
-      expect(texto).to.match(/\nvolumes:\n {2}mongo-data:\n {2}api-logs:\n {2}api-uploads:\n/);
+      expect(texto).to.match(/\nvolumes:\n {2}mongo-data:\n {2}mongo-config:\n {2}api-logs:\n {2}api-uploads:\n/);
     });
 
     it('solo la API publica un puerto: la base queda dentro de la red de Compose', () => {
