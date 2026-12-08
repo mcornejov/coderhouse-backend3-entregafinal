@@ -270,7 +270,7 @@ describe('MocksService (sin base de datos)', () => {
 
       expect(reserva[1]).to.have.length(3);
       expect(estado[1]).to.have.length(3);
-      expect(estado[2]).to.equal(ORDER_STATUS.ASSIGNED);
+      expect(estado[2]).to.deep.equal({ from: ORDER_STATUS.CREATED, to: ORDER_STATUS.ASSIGNED });
     });
 
     it('sin repartidores todas las entregas quedan pendientes y no cambia ningún estado', async () => {

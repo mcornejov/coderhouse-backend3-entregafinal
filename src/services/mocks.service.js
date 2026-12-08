@@ -204,7 +204,11 @@ export class MocksService {
 
     if (repartidores.length > 0) {
       const pedidosAsignados = pedidos.slice(0, repartidores.length).map((pedido) => pedido._id);
-      await this.#orders.setStatus(pedidosAsignados, ORDER_STATUS.ASSIGNED);
+      // Solo los que siguen recién creados: uno cancelado durante la carga no vuelve a asignarse
+      await this.#orders.setStatus(pedidosAsignados, {
+        from: ORDER_STATUS.CREATED,
+        to: ORDER_STATUS.ASSIGNED,
+      });
     }
 
     const sinRepartidor = pedidos.length - repartidores.length;

@@ -13,6 +13,7 @@ import {
   USER_ROLES,
 } from '../src/constants/index.js';
 import { usersRepository } from '../src/repositories/users.repository.js';
+import { ordersRepository } from '../src/repositories/orders.repository.js';
 import { expectError } from './helpers/api.js';
 import { clearDatabase } from './helpers/database.js';
 import { startServer } from './helpers/server.js';
@@ -334,6 +335,33 @@ describe('API de datos de prueba (/api/mocks)', () => {
       }
       esperarCantidadInvalida(await request(app).post('/api/mocks/generateData'));
       expect(await contarDocumentos()).to.deep.equal(BASE_VACIA);
+    });
+
+    it('un pedido cancelado durante la carga no vuelve a quedar asignado', async () => {
+      // La cancelación llega cuando la entrega ya existe y el pedido todavía no pasa a assigned
+      const original = ordersRepository.setStatus;
+      let cancelado;
+      ordersRepository.setStatus = async (ids, ...resto) => {
+        ordersRepository.setStatus = original;
+        [cancelado] = ids;
+        const cancelacion = await request(app)
+          .patch(`/api/orders/${cancelado}/status`)
+          .send({ status: ORDER_STATUS.CANCELLED });
+        expect(cancelacion.status).to.equal(200);
+        return original.call(ordersRepository, ids, ...resto);
+      };
+
+      let response;
+      try {
+        response = await cargar({ users: 10, orders: 2, deliveries: 2 });
+      } finally {
+        ordersRepository.setStatus = original;
+      }
+
+      expect(response.status).to.equal(201);
+      expect((await OrderModel.findById(cancelado)).status).to.equal(ORDER_STATUS.CANCELLED);
+      expect((await DeliveryModel.findOne({ order: cancelado })).status).to.equal(DELIVERY_STATUS.CANCELLED);
+      expect(await OrderModel.countDocuments({ status: ORDER_STATUS.ASSIGNED })).to.equal(1);
     });
   });
 
