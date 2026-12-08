@@ -126,7 +126,11 @@ export class DeliveriesService {
             status: DELIVERY_STATUS.ASSIGNED,
             priority: pedido.priority,
           });
-      if (!entrega) throw new AppError(ERRORS.DELIVERY_ALREADY_ASSIGNED);
+      if (!entrega) {
+        // La entrega pendiente ya tiene repartidor, o desapareció porque su pedido fue eliminado
+        const vigente = await this.#orders.getById(orderId);
+        throw new AppError(vigente ? ERRORS.DELIVERY_ALREADY_ASSIGNED : ERRORS.ORDER_NOT_FOUND);
+      }
     } catch (error) {
       // Sin entrega, el repartidor reservado vuelve a quedar disponible
       await this.#users.setAvailability([driverId], true);

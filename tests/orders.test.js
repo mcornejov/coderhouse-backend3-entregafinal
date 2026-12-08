@@ -5,6 +5,7 @@ import DeliveryModel from '../src/models/delivery.model.js';
 import OrderModel from '../src/models/order.model.js';
 import UserModel from '../src/models/user.model.js';
 import { deliveriesRepository } from '../src/repositories/deliveries.repository.js';
+import { ordersRepository } from '../src/repositories/orders.repository.js';
 import { DELIVERY_PRIORITY, DELIVERY_STATUS, ORDER_STATUS, USER_ROLES } from '../src/constants/index.js';
 import { advanceOrder, assignDriver, changeOrderStatus, createOrder, createUser, EMPTY_PAGE, PAGE_KEYS, expectError } from './helpers/api.js';
 import { UNKNOWN_ID, validOrder } from './helpers/data.js';
@@ -39,6 +40,28 @@ describe('API de pedidos (/api/orders)', () => {
   });
 
   const asignar = (orderId, driverId = repartidor._id) => assignDriver(orderId, driverId);
+
+  /**
+   * Ejecuta `accion` con un método de un repository envuelto, para que otra petición ocurra en
+   * un punto exacto de la operación: `antes` de la llamada real o `despues` de ella.
+   */
+  async function conOtraPeticion(repository, metodo, { antes, despues }, accion) {
+    const original = repository[metodo];
+    let pendiente = true;
+    repository[metodo] = async (...argumentos) => {
+      const esPrimera = pendiente;
+      pendiente = false;
+      if (esPrimera) await antes?.();
+      const resultado = await original.apply(repository, argumentos);
+      if (esPrimera) await despues?.();
+      return resultado;
+    };
+    try {
+      return await accion();
+    } finally {
+      repository[metodo] = original;
+    }
+  }
 
   describe('GET /api/orders', () => {
     it('responde 200 con una lista vacía cuando no hay pedidos', async () => {
@@ -435,20 +458,14 @@ describe('API de pedidos (/api/orders)', () => {
 
     it('si la prioridad cambia mientras se asigna el repartidor, la entrega queda con la definitiva', async () => {
       const pedido = await createOrder(cliente._id, { priority: DELIVERY_PRIORITY.LOW });
-      // La modificación ocurre después de que la asignación leyó el pedido y antes de que lo pase a assigned
-      const original = deliveriesRepository.create;
-      deliveriesRepository.create = async (datos) => {
-        const entrega = await original.call(deliveriesRepository, datos);
+      // La modificación ocurre después de que la asignación leyó el pedido y antes de que se cree
+      // la entrega: todavía no hay entrega que la modificación pueda poner al día
+      const cambiar = async () =>
         expect((await modificar(pedido._id, { priority: DELIVERY_PRIORITY.HIGH })).status).to.equal(200);
-        return entrega;
-      };
 
-      let response;
-      try {
-        response = await asignar(pedido._id);
-      } finally {
-        deliveriesRepository.create = original;
-      }
+      const response = await conOtraPeticion(deliveriesRepository, 'create', { antes: cambiar }, () =>
+        asignar(pedido._id),
+      );
 
       expect(response.status).to.equal(201);
       expect(response.body.payload.priority).to.equal(DELIVERY_PRIORITY.HIGH);
@@ -573,6 +590,87 @@ describe('API de pedidos (/api/orders)', () => {
       } finally {
         deliveriesRepository.create = original;
       }
+
+      expectError(response, 404, 'ORDER_NOT_FOUND');
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+
+    it('si el pedido se elimina mientras se cancela, el repartidor no queda retenido', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      // La eliminación ocurre cuando el pedido ya figura cancelado y su entrega todavía no
+      let eliminacion;
+      const cancelacion = await conOtraPeticion(
+        deliveriesRepository,
+        'setStatusByOrder',
+        { antes: async () => { eliminacion = await eliminar(pedido._id); } },
+        () => changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED),
+      );
+
+      expect([cancelacion.status, eliminacion.status]).to.deep.equal([200, 200]);
+      expect(await OrderModel.countDocuments()).to.equal(0);
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+      // El repartidor puede tomar otro pedido
+      expect((await asignar((await createOrder(cliente._id))._id)).status).to.equal(201);
+    });
+
+    it('si el pedido se cancela justo cuando se intenta eliminar, la eliminación se completa', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      // El primer intento encuentra el pedido asignado; la cancelación llega inmediatamente después
+      const cancelar = async () =>
+        expect((await changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED)).status).to.equal(200);
+
+      const response = await conOtraPeticion(ordersRepository, 'deleteIfStatus', { despues: cancelar }, () =>
+        eliminar(pedido._id),
+      );
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload.status).to.equal(ORDER_STATUS.CANCELLED);
+      expect(await OrderModel.countDocuments()).to.equal(0);
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+
+    it('si el pedido se elimina mientras cambia de estado, el cambio responde 404 ORDER_NOT_FOUND', async () => {
+      const pedido = await createOrder(cliente._id);
+
+      const response = await conOtraPeticion(
+        ordersRepository,
+        'updateStatus',
+        { antes: async () => expect((await eliminar(pedido._id)).status).to.equal(200) },
+        () => changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED),
+      );
+
+      expectError(response, 404, 'ORDER_NOT_FOUND');
+    });
+
+    it('si el pedido se elimina justo después de recibir su comprobante, la carga responde 404 y no queda el archivo', async () => {
+      const pedido = await createOrder(cliente._id);
+
+      const response = await conOtraPeticion(
+        ordersRepository,
+        'replaceProof',
+        { despues: async () => expect((await eliminar(pedido._id)).status).to.equal(200) },
+        () => request(app).post(`/api/orders/${pedido._id}/proof`).attach('proof', FIXTURES.PDF),
+      );
+
+      expectError(response, 404, 'ORDER_NOT_FOUND');
+      expect(storedFiles()).to.be.empty;
+    });
+
+    it('si el pedido de una entrega pendiente se elimina mientras se le asigna un repartidor, responde 404 y lo libera', async () => {
+      const pedido = await createOrder(cliente._id);
+      await DeliveryModel.create({ order: pedido._id });
+
+      const response = await conOtraPeticion(
+        deliveriesRepository,
+        'assignDriver',
+        { antes: async () => expect((await eliminar(pedido._id)).status).to.equal(200) },
+        () => asignar(pedido._id),
+      );
 
       expectError(response, 404, 'ORDER_NOT_FOUND');
       expect(await DeliveryModel.countDocuments()).to.equal(0);

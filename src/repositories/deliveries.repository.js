@@ -169,10 +169,11 @@ export class DeliveriesRepository {
   /**
    * Elimina la entrega de un pedido.
    * @param {string|object} orderId
-   * @returns {Promise<void>} no hace nada si el pedido no tiene entrega
+   * @returns {Promise<{ _id: unknown, status: string, driver: unknown }|null>} la entrega
+   *   eliminada, o null si el pedido no tenía entrega
    */
   async deleteByOrder(orderId) {
-    await this.#model.deleteOne({ order: orderId });
+    return this.#model.findOneAndDelete({ order: orderId }).select('status driver').lean();
   }
 
   /**

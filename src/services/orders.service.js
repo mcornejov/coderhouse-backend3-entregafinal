@@ -208,18 +208,23 @@ export class OrdersService {
   async remove(id) {
     const pedido = await this.getById(id);
 
-    // La condición va en la misma operación: si justo se le asigna un repartidor, no se elimina
-    const eliminado = await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES);
-    if (!eliminado) await this.#throwMissingOrLocked(id, { deleting: true });
+    const eliminado = await this.#deleteIfAllowed(id);
 
+    let entrega;
     try {
-      await this.#deliveries.deleteByOrder(id);
+      entrega = await this.#deliveries.deleteByOrder(id);
     } catch (error) {
       // Una entrega no puede quedar apuntando a un pedido que no existe: el pedido vuelve a
       // guardarse tal como estaba y la operación se puede reintentar
       await this.#repository.restore(eliminado);
       this.#logger.warning(`Pedido ${id}: no se pudo eliminar su entrega y el pedido fue restaurado`);
       throw error;
+    }
+
+    // Si el pedido se eliminó mientras todavía se estaba cancelando, su entrega seguía activa:
+    // la cancelación ya no la encontrará, así que el repartidor se libera aquí
+    if (entrega?.driver && !DELIVERY_FINAL_STATUSES.includes(entrega.status)) {
+      await this.#users.setAvailability([entrega.driver], true);
     }
 
     // El archivo del comprobante ya no pertenece a nadie
@@ -292,6 +297,8 @@ export class OrdersService {
     // El cambio solo se aplica si el pedido sigue en el estado que se leyó
     const actualizado = await this.#repository.updateStatus(id, actual, nuevo);
     if (!actualizado) {
+      // Entre la lectura y el cambio, otra petición lo eliminó o lo cambió de estado
+      if (!(await this.#repository.getById(id))) throw new AppError(ERRORS.ORDER_NOT_FOUND);
       throw new AppError(
         ERRORS.INVALID_STATUS_TRANSITION,
         'El pedido cambió de estado mientras se procesaba la petición',
@@ -363,7 +370,10 @@ export class OrdersService {
       );
       // El comprobante ya quedó registrado y el archivo anterior, borrado: si esta lectura
       // falla, la respuesta es un error, pero el archivo y su registro siguen coincidiendo
-      return await this.#repository.getById(id);
+      const actualizado = await this.#repository.getById(id);
+      // Si el pedido se eliminó justo después de la carga, su comprobante se fue con él
+      if (!actualizado) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      return actualizado;
     } catch (error) {
       await this.#documents.discard(file);
       throw error;
@@ -379,6 +389,22 @@ export class OrdersService {
     if (entrega?.driver && DELIVERY_FINAL_STATUSES.includes(deliveryStatus)) {
       await this.#users.setAvailability([entrega.driver], true);
     }
+  }
+
+  /**
+   * Elimina el pedido solo si está en un estado que lo permite. La condición va en la misma
+   * operación: si justo se le asigna un repartidor, no se elimina.
+   */
+  async #deleteIfAllowed(id) {
+    const eliminado = await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES);
+    if (eliminado) return eliminado;
+
+    // Si el pedido se canceló entre el intento y esta lectura, ya se puede eliminar
+    const vigente = await this.#repository.getById(id);
+    const reintento = ORDER_DELETABLE_STATUSES.includes(vigente?.status)
+      ? await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES)
+      : null;
+    return reintento ?? this.#throwMissingOrLocked(id, { deleting: true });
   }
 
   /** Lanza el error que explica por qué un pedido no se pudo modificar o eliminar. */
