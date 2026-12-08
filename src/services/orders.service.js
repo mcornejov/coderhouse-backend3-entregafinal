@@ -33,6 +33,8 @@ const PRIORITIES = Object.values(DELIVERY_PRIORITY);
 const ITEM_FIELDS = Object.freeze(['name', 'quantity', 'price']);
 // Campos que se pueden modificar en un pedido; el cliente no cambia y el estado tiene su endpoint
 const UPDATE_FIELDS = Object.freeze(['items', 'deliveryAddress', 'priority']);
+// Intentos de eliminar un pedido que cambia de estado mientras se elimina
+const DELETE_ATTEMPTS = 3;
 // Error con que se responde al intentar modificar un pedido que ya terminó
 const FINAL_STATUS_ERRORS = Object.freeze({
   [ORDER_STATUS.DELIVERED]: ERRORS.ORDER_ALREADY_DELIVERED,
@@ -137,15 +139,23 @@ export class OrdersService {
       status: DEFAULT_ORDER_STATUS,
     });
 
-    // Si el cliente fue eliminado mientras se guardaba el pedido, el pedido no debe quedar
-    if (!(await this.#users.getById(customer))) {
+    // Si el cliente fue eliminado o cambió de rol mientras se guardaba el pedido, el pedido no
+    // debe quedar
+    const vigente = await this.#users.getById(customer);
+    if (vigente?.role !== USER_ROLES.USER) {
       await this.#repository.deleteById(pedido._id);
       this.#logger.warning(
-        `Pedido ${pedido._id} descartado: su cliente ${customer} fue eliminado mientras se creaba`,
+        `Pedido ${pedido._id} descartado: su cliente ${customer} fue eliminado o cambió de rol mientras se creaba`,
       );
+      if (!vigente) {
+        throw new AppError(
+          ERRORS.USER_NOT_FOUND,
+          'No se encontró el usuario indicado para crear el pedido',
+        );
+      }
       throw new AppError(
-        ERRORS.USER_NOT_FOUND,
-        'No se encontró el usuario indicado para crear el pedido',
+        ERRORS.INVALID_USER_ROLE,
+        `Solo un usuario con rol ${USER_ROLES.USER} puede ser el cliente de un pedido`,
       );
     }
 
@@ -298,7 +308,9 @@ export class OrdersService {
     const actualizado = await this.#repository.updateStatus(id, actual, nuevo);
     if (!actualizado) {
       // Entre la lectura y el cambio, otra petición lo eliminó o lo cambió de estado
-      if (!(await this.#repository.getById(id))) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      const vigente = await this.#repository.getById(id);
+      if (!vigente) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      if (FINAL_STATUS_ERRORS[vigente.status]) throw new AppError(FINAL_STATUS_ERRORS[vigente.status]);
       throw new AppError(
         ERRORS.INVALID_STATUS_TRANSITION,
         'El pedido cambió de estado mientras se procesaba la petición',
@@ -347,19 +359,17 @@ export class OrdersService {
         );
       }
 
-      const pedido = await this.#repository.getById(id);
-      if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
-      if (pedido.status === ORDER_STATUS.CANCELLED) {
-        throw new AppError(
-          ERRORS.ORDER_ALREADY_CANCELLED,
-          'El pedido fue cancelado y no admite un comprobante de entrega',
-        );
-      }
+      await this.#assertAcceptsProof(id);
 
+      // La condición se repite en la escritura: si el pedido se cancela o se elimina entre la
+      // comprobación y este punto, el comprobante no se registra y el archivo se descarta
       const guardado = await this.#documents.store(file, DOCUMENT_TYPES.DELIVERY_PROOF, (proof) =>
-        this.#repository.replaceProof(id, proof),
+        this.#repository.replaceProof(id, proof, ORDER_STATUS.CANCELLED),
       );
-      if (!guardado) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      if (!guardado) {
+        await this.#assertAcceptsProof(id);
+        throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      }
 
       const { document, result } = guardado;
       const reemplazo = result.previous ? ` (reemplaza a ${result.previous.fileName})` : '';
@@ -380,6 +390,18 @@ export class OrdersService {
     }
   }
 
+  /** Lanza el error que corresponde si el pedido no existe o ya no admite un comprobante. */
+  async #assertAcceptsProof(id) {
+    const pedido = await this.#repository.getById(id);
+    if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+    if (pedido.status === ORDER_STATUS.CANCELLED) {
+      throw new AppError(
+        ERRORS.ORDER_ALREADY_CANCELLED,
+        'El pedido fue cancelado y no admite un comprobante de entrega',
+      );
+    }
+  }
+
   /** Lleva la entrega del pedido al estado que corresponde y libera al repartidor si terminó. */
   async #syncDelivery(orderId, orderStatus) {
     const deliveryStatus = DELIVERY_STATUS_FOR_ORDER[orderStatus];
@@ -396,24 +418,26 @@ export class OrdersService {
    * operación: si justo se le asigna un repartidor, no se elimina.
    */
   async #deleteIfAllowed(id) {
-    const eliminado = await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES);
-    if (eliminado) return eliminado;
+    // Cada vuelta decide con una sola lectura: si el pedido pasó a un estado eliminable después
+    // del intento (se canceló), se vuelve a intentar en vez de responder con un estado ya viejo
+    for (let intento = 0; intento < DELETE_ATTEMPTS; intento += 1) {
+      const eliminado = await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES);
+      if (eliminado) return eliminado;
 
-    // Si el pedido se canceló entre el intento y esta lectura, ya se puede eliminar
-    const vigente = await this.#repository.getById(id);
-    const reintento = ORDER_DELETABLE_STATUSES.includes(vigente?.status)
-      ? await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES)
-      : null;
-    return reintento ?? this.#throwMissingOrLocked(id, { deleting: true });
+      const vigente = await this.#repository.getById(id);
+      if (!vigente) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      if (vigente.status === ORDER_STATUS.DELIVERED) {
+        throw new AppError(ERRORS.ORDER_ALREADY_DELIVERED, 'Un pedido entregado no se puede eliminar');
+      }
+      if (!ORDER_DELETABLE_STATUSES.includes(vigente.status)) throw new AppError(ERRORS.ORDER_NOT_EDITABLE);
+    }
+    throw new AppError(ERRORS.ORDER_NOT_EDITABLE);
   }
 
-  /** Lanza el error que explica por qué un pedido no se pudo modificar o eliminar. */
-  async #throwMissingOrLocked(id, { deleting = false } = {}) {
+  /** Lanza el error que explica por qué un pedido no se pudo modificar. */
+  async #throwMissingOrLocked(id) {
     const pedido = await this.#repository.getById(id);
     if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
-    if (deleting && pedido.status === ORDER_STATUS.DELIVERED) {
-      throw new AppError(ERRORS.ORDER_ALREADY_DELIVERED, 'Un pedido entregado no se puede eliminar');
-    }
     throw new AppError(FINAL_STATUS_ERRORS[pedido.status] ?? ERRORS.ORDER_NOT_EDITABLE);
   }
 

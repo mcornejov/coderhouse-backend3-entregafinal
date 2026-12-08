@@ -228,6 +228,20 @@ describe('API de pedidos (/api/orders)', () => {
       const response = await request(app).post('/api/orders').send(validOrder(repartidor._id));
       expectError(response, 400, 'INVALID_USER_ROLE');
     });
+
+    it('si el cliente cambia de rol mientras se crea el pedido, responde 400 INVALID_USER_ROLE y el pedido no queda', async () => {
+      const cambiarRol = async () =>
+        expect(
+          (await request(app).put(`/api/users/${cliente._id}`).send({ role: USER_ROLES.DRIVER })).status,
+        ).to.equal(200);
+
+      const response = await conOtraPeticion(ordersRepository, 'create', { antes: cambiarRol }, () =>
+        request(app).post('/api/orders').send(validOrder(cliente._id)),
+      );
+
+      expectError(response, 400, 'INVALID_USER_ROLE');
+      expect(await OrderModel.countDocuments()).to.equal(0);
+    });
   });
 
   describe('PATCH /api/orders/:oid/status', () => {
@@ -332,6 +346,37 @@ describe('API de pedidos (/api/orders)', () => {
         DELIVERY_STATUS.CANCELLED,
       );
       expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+
+    it('de dos cancelaciones simultáneas, la que llega tarde responde 409 ORDER_ALREADY_CANCELLED', async () => {
+      const pedido = await createOrder(cliente._id);
+      const cancelar = () => changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED);
+
+      // La otra cancelación se completa entre la lectura y la escritura de esta
+      let primera;
+      const segunda = await conOtraPeticion(
+        ordersRepository,
+        'updateStatus',
+        { antes: async () => { primera = await cancelar(); } },
+        cancelar,
+      );
+
+      expect(primera.status).to.equal(200);
+      expectError(segunda, 409, 'ORDER_ALREADY_CANCELLED');
+    });
+
+    it('si el pedido se cancela mientras recibe su comprobante, responde 409 y el archivo no queda', async () => {
+      const pedido = await createOrder(cliente._id);
+      const cancelar = async () =>
+        expect((await changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED)).status).to.equal(200);
+
+      const response = await conOtraPeticion(ordersRepository, 'replaceProof', { antes: cancelar }, () =>
+        request(app).post(`/api/orders/${pedido._id}/proof`).attach('proof', FIXTURES.PDF),
+      );
+
+      expectError(response, 409, 'ORDER_ALREADY_CANCELLED');
+      expect((await OrderModel.findById(pedido._id)).proof).to.equal(null);
+      expect(storedFiles()).to.be.empty;
     });
   });
 
@@ -631,6 +676,34 @@ describe('API de pedidos (/api/orders)', () => {
       expect(response.body.payload.status).to.equal(ORDER_STATUS.CANCELLED);
       expect(await OrderModel.countDocuments()).to.equal(0);
       expect(await DeliveryModel.countDocuments()).to.equal(0);
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+
+    it('si el pedido se cancela después de que la eliminación lo vio asignado, responde 409 y al repetirla se elimina', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      // La cancelación llega después de la lectura con que la eliminación decide su respuesta:
+      // la segunda del flujo (la primera es la que comprueba que el pedido existe)
+      const original = ordersRepository.getById;
+      let lecturas = 0;
+      ordersRepository.getById = async (...argumentos) => {
+        lecturas += 1;
+        const esLaDecisiva = lecturas === 2;
+        const resultado = await original.apply(ordersRepository, argumentos);
+        if (esLaDecisiva) await changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED);
+        return resultado;
+      };
+
+      let response;
+      try {
+        response = await eliminar(pedido._id);
+      } finally {
+        ordersRepository.getById = original;
+      }
+
+      // Responde por el estado que leyó (asignado), no por uno posterior
+      expectError(response, 409, 'ORDER_NOT_EDITABLE');
+      expect((await eliminar(pedido._id)).status).to.equal(200);
       expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
     });
 

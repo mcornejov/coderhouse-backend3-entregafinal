@@ -141,11 +141,17 @@ export class OrdersRepository {
    * escritura: si responde, el comprobante quedó registrado.
    * @param {string} id
    * @param {object} proof metadatos del archivo ya guardado
-   * @returns {Promise<{ previous: object|null }|null>} null si el pedido no existe
+   * @param {string} excludedStatus estado en que el pedido no admite un comprobante
+   * @returns {Promise<{ previous: object|null }|null>} null si el pedido no existe o está en
+   *   ese estado
    */
-  async replaceProof(id, proof) {
+  async replaceProof(id, proof, excludedStatus) {
     const anterior = await this.#model
-      .findOneAndUpdate({ _id: id }, { $set: { proof } }, { returnDocument: 'before', runValidators: true })
+      .findOneAndUpdate(
+        { _id: id, status: { $ne: excludedStatus } },
+        { $set: { proof } },
+        { returnDocument: 'before', runValidators: true },
+      )
       .select('proof')
       .lean();
     if (!anterior) return null;
