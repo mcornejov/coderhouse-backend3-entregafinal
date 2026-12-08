@@ -128,19 +128,29 @@ export class DeliveriesRepository {
   /**
    * Quita al repartidor de una entrega y la deja en el estado indicado.
    * @param {string|object} id
-   * @param {string} status
-   * @returns {Promise<void>}
+   * @param {string|object} driverId repartidor que se le había asignado
+   * @param {{ from: string, to: string }} estados estado en que debe seguir y estado en que queda
+   * @returns {Promise<boolean>} true si la entrega seguía activa con ese repartidor; false si otra
+   *   petición ya la había cerrado o eliminado (en ese caso solo se le quita el repartidor)
    */
-  async unassignDriver(id, status) {
-    await this.#model.updateOne({ _id: id }, { $set: { driver: null, status } });
+  async unassignDriver(id, driverId, { from, to }) {
+    const activa = await this.#model.updateOne(
+      { _id: id, driver: driverId, status: from },
+      { $set: { driver: null, status: to } },
+    );
+    if (activa.modifiedCount === 1) return true;
+    await this.#model.updateOne({ _id: id, driver: driverId }, { $set: { driver: null } });
+    return false;
   }
 
   /**
+   * Elimina una entrega.
    * @param {string|object} id
-   * @returns {Promise<void>}
+   * @returns {Promise<{ _id: unknown, status: string, driver: unknown }|null>} la entrega tal
+   *   como estaba al eliminarla, o null si ya no existía
    */
   async deleteById(id) {
-    await this.#model.deleteOne({ _id: id });
+    return this.#model.findOneAndDelete({ _id: id }).select('status driver').lean();
   }
 
   /**
