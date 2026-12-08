@@ -43,10 +43,10 @@ puede ejecutar, probar y entender sin más contexto.
 
 | Criterio de la rúbrica | Cómo está resuelto | Sección |
 |---|---|---|
-| Arquitectura por capas e integración del flujo de negocio | `Router → Controller → Service → Repository → Model` en todas las rutas; un test lee el código y falla si una capa se salta a otra | [Arquitectura por capas](#arquitectura-por-capas) |
+| Arquitectura por capas e integración del flujo de negocio | `Router → Controller → Service → Repository → Model` en todas las rutas de negocio (usuarios, envíos, entregas, productos y mocks); un test lee el código y falla si una capa se salta a otra | [Arquitectura por capas](#arquitectura-por-capas) |
 | Manejo de errores, validaciones y consistencia de respuestas | Un middleware global, `AppError` y un diccionario de 36 códigos; toda respuesta de error tiene la misma forma | [Manejo de errores y validaciones](#manejo-de-errores-y-validaciones) |
 | Documentación, observabilidad y logging | Swagger en `/api/docs` con schemas reutilizables; Winston con `combined.log`, `error.log` y consola solo en desarrollo | [Swagger](#documentación-con-swagger) · [Logging](#logging) |
-| Testing funcional y confiabilidad | Mocha, Chai y Supertest: 518 tests con `npm test`, sobre una base de pruebas independiente, incluido el flujo completo de un envío | [Testing](#testing) |
+| Testing funcional y confiabilidad | Mocha, Chai y Supertest: 525 tests con `npm test`, sobre una base de pruebas independiente, incluido el flujo completo de un envío | [Testing](#testing) |
 | Archivos, Docker y presentación del repositorio | Multer con validación de tipo y tamaño; `Dockerfile` multi-stage, `.dockerignore` y `docker-compose.yml` con API y MongoDB | [Carga de archivos](#carga-de-archivos) · [Docker](#docker) · [Archivos que no se suben](#archivos-que-no-se-suben) |
 
 ## Tecnologías
@@ -82,7 +82,15 @@ docker compose up --build    # con Compose v1: docker-compose up --build
 ```
 
 Levanta MongoDB y, cuando la base está lista, la API en <http://localhost:8080>
-(documentación en <http://localhost:8080/api/docs>). El detalle está en [Docker](#docker).
+(documentación en <http://localhost:8080/api/docs>). El contenedor corre en producción, donde la
+API no escribe en la consola (su registro va a `logs/`): la terminal muestra solo los mensajes de
+MongoDB. Para comprobar que la API está arriba, desde otra terminal:
+
+```bash
+curl http://localhost:8080/health
+```
+
+El detalle está en [Docker](#docker).
 
 ### Instalación y ejecución local
 
@@ -131,7 +139,8 @@ Tampoco arranca si no logra conectarse a MongoDB o no puede preparar la carpeta 
 
 ## Arquitectura por capas
 
-Cada petición recorre las mismas capas, y cada capa conoce solo a la siguiente:
+Cada petición de negocio recorre las mismas capas, y cada capa conoce solo a la siguiente (la
+bienvenida, el health check y la prueba del logger no consultan colecciones):
 
 ```text
 Router  →  Controller  →  Service  →  Repository  →  Model  →  MongoDB
@@ -181,8 +190,10 @@ tests/                tests funcionales por recurso, tests/unit/ y utilidades en
 | ¿Se puede hacer esto? | Service | Un pedido solo se modifica mientras no tiene repartidor; el total se calcula a partir de los items, nunca se recibe del cliente |
 | ¿Cómo se guarda o se busca? | Repository | "Modifícalo solo si sigue en `created`" es una sola operación de MongoDB (`findOneAndUpdate` con el estado en la condición) |
 
-Separados, las reglas se prueban sin base de datos (los tests de `tests/unit/*.service.test.js`
-usan repositories simulados) y las consultas se pueden cambiar sin tocar las reglas. Los
+Separados, las reglas se pueden probar sin base de datos (los tests de
+`tests/unit/*.service.test.js` lo hacen con repositories simulados para usuarios, productos, mocks
+y archivos; las de envíos se prueban por la API) y las consultas se pueden cambiar sin tocar las
+reglas. Los
 repositories no son un pasamanos: aplican las proyecciones (la contraseña y los campos internos
 nunca salen), el orden y la paginación, y ofrecen las operaciones condicionadas con que los
 services resuelven las situaciones de concurrencia, como dos asignaciones simultáneas del mismo
@@ -207,7 +218,8 @@ created ──► assigned ──► picked_up ──► in_transit ──► de
    vuelve a quedar disponible.
 5. **Seguir.** `GET /api/orders/:oid/tracking` responde el estado actual, el historial de estados
    con la fecha de cada cambio, la entrega y su repartidor, y si ya hay comprobante.
-6. **Comprobar.** `POST /api/orders/:oid/proof` sube el comprobante de entrega.
+6. **Comprobar.** `POST /api/orders/:oid/proof` sube el comprobante de entrega. Se acepta en
+   cualquier estado salvo `cancelled` y no cambia el estado del pedido.
 7. **Cancelar o eliminar.** Un pedido `created` o `assigned` se puede cancelar. Solo se elimina
    (`DELETE /api/orders/:oid`) un pedido `created` o `cancelled`: uno con repartidor, en camino o
    entregado se conserva.
@@ -260,7 +272,7 @@ Toda respuesta de error, venga de donde venga, tiene esta forma y el status HTTP
   que arma respuestas de error. Traduce también lo que no nace en un service: JSON mal formado,
   cuerpo demasiado grande, errores de Multer, fallas de MongoDB y cualquier excepción inesperada,
   que responde `500 INTERNAL_SERVER_ERROR` sin filtrar el mensaje técnico. Con
-  `NODE_ENV=development` agrega `details`.
+  `NODE_ENV=development` agrega `details` cuando hay un detalle que mostrar.
 - **Validaciones.** Cada service valida lo que recibe antes de tocar la base, y el mensaje dice
   qué campo corregir y qué valores acepta.
 
@@ -295,7 +307,8 @@ Swagger UI, con *Try it out* para ejecutar cada endpoint, y
 - **Errores.** Cada endpoint documenta sus respuestas de error con el código real y un ejemplo.
 - **Coincide con la API.** [`tests/docs.test.js`](tests/docs.test.js) compara las rutas
   documentadas con las de los routers, valida las respuestas reales contra sus schemas, envía
-  los cuerpos de ejemplo tal cual y provoca cada error documentado.
+  los cuerpos de ejemplo (cambiando solo los identificadores) y provoca cada error documentado,
+  salvo los dos 500 genéricos.
 
 ## Logging
 
@@ -318,12 +331,14 @@ en `src/`. Los niveles, del más grave al más detallado, son `fatal`, `error`, 
   supera los 10 MB; `combined.log` y `error.log` son enlaces al archivo del día (en Windows el
   enlace puede no crearse: se consulta el archivo con fecha). La carpeta es `logs/`, relativa al
   directorio desde el que se inicia la aplicación, y su contenido no se sube al repositorio. Si
-  un archivo deja de estar disponible, la aplicación lo avisa y sigue funcionando.
-- **Qué se registra.** El arranque y el cierre, la conexión a MongoDB, cada petición (`http`:
-  método, ruta, status y duración), los eventos del negocio (pedido creado, modificado,
-  eliminado, cambio de estado, entrega asignada, archivo subido, carga de mocks) como `info`, los
-  errores 4xx como `warning` y los 5xx como `error`, con su traza. Lo que impide funcionar a la
-  aplicación es `fatal`. Nunca contraseñas, secretos ni cuerpos de peticiones.
+  un archivo deja de estar disponible, la aplicación lo avisa y sigue registrando en las demás
+  salidas (en la consola, si hace falta).
+- **Qué se registra.** El arranque y el cierre, la conexión a MongoDB, los eventos del negocio
+  (pedido creado, modificado, eliminado, cambio de estado, entrega asignada, archivo subido,
+  carga de mocks) como `info`, los errores 4xx como `warning` y los 5xx como `error`, con su
+  traza. Lo que impide funcionar a la aplicación es `fatal`. Cada petición (método, ruta, status
+  y duración) es de nivel `http`: se ve en desarrollo o con `LOG_LEVEL=http`. Nunca se registran
+  contraseñas, secretos ni cuerpos de peticiones.
 
 Así se ve `logs/combined.log` en producción:
 
@@ -345,7 +360,7 @@ npm install
 npm test          # o: pnpm test
 ```
 
-La suite usa **Mocha**, **Chai** y **Supertest**, termina con `518 passing` y recorre el 99 % de
+La suite usa **Mocha**, **Chai** y **Supertest**, termina con `525 passing` y recorre el 99 % de
 las líneas de `src/` (`npm run coverage`). No necesita MongoDB instalado, archivo `.env`, Docker
 ni el servidor levantado, y se puede ejecutar varias veces seguidas: cada grupo de tests limpia
 sus datos.
@@ -376,7 +391,7 @@ sus datos.
 | Endpoint | Campo del archivo | Otros campos | Queda en |
 |---|---|---|---|
 | `POST /api/users/:uid/documents` | `document` | `type`: `user_document` o `driver_license` | `uploads/documents` o `uploads/licenses`, y en `documents` del usuario |
-| `POST /api/orders/:oid/proof` | `proof` | ninguno | `uploads/proofs`, y en `proof` del pedido |
+| `POST /api/orders/:oid/proof` | `proof` | ninguno obligatorio | `uploads/proofs`, y en `proof` del pedido |
 
 ```bash
 curl -X POST http://localhost:8080/api/orders/<oid>/proof -F "proof=@comprobante.pdf"
@@ -437,17 +452,13 @@ no entera o mayor que 100 responde `400 INVALID_MOCK_AMOUNT`.
 
 ### Qué levanta docker-compose.yml
 
-```bash
-cp .env.example .env         # una sola vez
-docker compose up --build    # con Compose v1: docker-compose up --build
-```
-
-[`docker-compose.yml`](docker-compose.yml) define dos servicios:
+[`docker-compose.yml`](docker-compose.yml) se usa como muestra la
+[puesta en marcha](#con-docker-compose) (`docker compose up --build`) y define dos servicios:
 
 | Servicio | Qué es | Detalle |
 |---|---|---|
-| `mongo` | MongoDB 8 | No publica puertos: solo la API lo alcanza, por la red interna. Tiene un `healthcheck` (un `ping` con `mongosh`) y guarda sus datos en el volumen `mongo-data` |
-| `api` | La imagen de este repositorio | `depends_on` con `condition: service_healthy`: **no inicia hasta que MongoDB esté listo**. Publica el puerto 8080 y guarda registros y archivos en los volúmenes `api-logs` y `api-uploads` |
+| `mongo` | MongoDB 8 | No publica puertos: solo la API lo alcanza, por la red interna. Tiene un `healthcheck` (un `ping` con `mongosh`) y guarda sus datos en volúmenes (`mongo-data`, `mongo-config`) |
+| `api` | La imagen de este repositorio | `depends_on` con `condition: service_healthy`: **no inicia hasta que MongoDB esté listo**. Publica el puerto 8080, tiene su propio `healthcheck` (`GET /health`) y guarda registros y archivos en los volúmenes `api-logs` y `api-uploads` |
 
 La espera importa porque la API valida la conexión al arrancar: sin base de datos termina con
 código 1 en vez de quedar a medio funcionar.
@@ -456,7 +467,8 @@ código 1 en vez de quedar a medio funcionar.
 `MONGODB_URI=mongodb://mongo:27017/shipnow` (dentro de la red, `mongo` es la dirección del
 servicio). `JWT_SECRET` no está escrita en el archivo: Compose la lee de tu `.env` o del entorno,
 y sin ella se niega a levantar los servicios. Del mismo `.env` toma, si están definidas,
-`LOG_LEVEL`, `CLIENT_URL` y `PORT`, que aquí es el puerto de tu equipo en que queda publicada la API.
+`LOG_LEVEL`, `CLIENT_URL` y `PORT`, que aquí es el puerto de tu equipo donde queda publicada la
+API.
 
 **Probar.** Con los servicios arriba, desde otra terminal:
 
@@ -478,7 +490,8 @@ Para ejecutar la API contra una base que ya existe (Atlas u otro servidor):
 ```bash
 docker build -t shipnow-api .
 docker run --rm --name shipnow-api -p 8080:8080 --env-file .env \
-  -e NODE_ENV=production -e MONGODB_URI="mongodb+srv://<usuario>:<clave>@<cluster>.mongodb.net/shipnow" \
+  -e NODE_ENV=production -e PORT=8080 \
+  -e MONGODB_URI="mongodb+srv://<usuario>:<clave>@<cluster>.mongodb.net/shipnow" \
   shipnow-api
 ```
 
@@ -489,31 +502,30 @@ es el contenedor mismo: la `MONGODB_URI` local del ejemplo no llega a un MongoDB
 
 ### Qué hace el Dockerfile
 
-[`Dockerfile`](Dockerfile) construye la imagen en dos etapas (*multi-stage*):
+[`Dockerfile`](Dockerfile) construye la imagen en dos etapas (*multi-stage*) sobre `node:22-alpine`:
 
-| Etapa | Instrucciones | Para qué |
-|---|---|---|
-| 1 · `dependencies` | `FROM node:22-alpine`, `COPY` de `package.json` y el lockfile, `pnpm install --frozen-lockfile --prod` | Instala las versiones exactas del lockfile, sin dependencias de desarrollo. La capa se reutiliza mientras esos archivos no cambien |
-| 2 · `runtime` | `FROM node:22-alpine`, `COPY --from=dependencies` de `node_modules`, `COPY . .` | La imagen final lleva solo Node, las dependencias de producción y el código: ni pnpm, ni su caché, ni los tests |
-| | `USER node` | La aplicación no corre como root y solo puede escribir en `logs/` y `uploads/` |
-| | `EXPOSE 8080` y `HEALTHCHECK` a `/health` | Puerto de la API, y estado `healthy` o `unhealthy` del contenedor |
-| | `CMD ["node", "src/server.js"]` | Lo mismo que `npm start`, sin npm de por medio: `docker stop` entrega la señal directamente a la aplicación, que cierra en menos de un segundo |
+1. **`dependencies`** copia `package.json` y el lockfile e instala con
+   `pnpm install --frozen-lockfile --prod`: las versiones exactas, sin dependencias de
+   desarrollo. La capa se reutiliza mientras esos archivos no cambien.
+2. **`runtime`** toma `node_modules` de la primera etapa (`COPY --from=dependencies`) y copia el
+   código. La imagen final no lleva pnpm, su caché ni los tests.
 
-La imagen pesa unos 220 MB, de los que 170 son la base. Con Podman, `podman build --format docker`
-conserva el `HEALTHCHECK`.
+La aplicación corre con `USER node` (no como root) y solo puede escribir en `logs/` y `uploads/`;
+`HEALTHCHECK` consulta `/health`, y `CMD ["node", "src/server.js"]` hace que `docker stop` entregue
+la señal directamente a la aplicación, que cierra en menos de un segundo. La imagen pesa unos
+220 MB, de los que 170 son la base. Con Podman, `podman build --format docker` conserva el
+`HEALTHCHECK`.
 
 ### Logs y uploads en el contenedor
 
-- **Logs.** En producción la API no escribe su registro en la consola, así que `docker compose logs api`
-  solo muestra algo si el proceso no pudo seguir (por ejemplo, una variable faltante). La
-  actividad está en `/app/logs` (`combined.log` y `error.log`), con las horas en UTC, y se lee
-  con `docker compose exec api tail -f logs/combined.log`.
-- **Uploads.** Los archivos subidos quedan en `/app/uploads`.
+- **Dónde quedan.** El registro, en `/app/logs` (`combined.log` y `error.log`, con las horas en
+  UTC); los archivos subidos, en `/app/uploads`. Como en producción la API no escribe en la
+  consola, `docker compose logs api` solo muestra algo si el proceso no pudo seguir (por ejemplo,
+  por una variable faltante).
 - **Persistencia.** Con Compose las dos carpetas y los datos de MongoDB están en volúmenes:
   sobreviven a `docker compose down` y se borran con `docker compose down -v`. Con `docker run`
-  hay que montarlos: `-v shipnow_logs:/app/logs -v shipnow_uploads:/app/uploads`.
-- Ni los registros ni los archivos forman parte de la imagen: las dos carpetas se crean vacías
-  al construirla.
+  hay que montarlos: `-v shipnow_logs:/app/logs -v shipnow_uploads:/app/uploads`. Ni los
+  registros ni los archivos forman parte de la imagen: las carpetas se crean vacías al construirla.
 
 ## Archivos que no se suben
 
@@ -528,32 +540,28 @@ conserva el `HEALTHCHECK`.
 | Temporales y archivos del editor (`tmp/`, `*.tmp`, `.vscode/`, `.DS_Store`) | No | No | No son parte del proyecto |
 | `.git/`, `tests/`, `README.md`, `Dockerfile`, `docker-compose.yml` | Sí (menos `.git/`) | No | No se usan dentro del contenedor |
 
-[`.gitignore`](.gitignore) y [`.dockerignore`](.dockerignore) agrupan sus entradas con un
-comentario por grupo. El segundo importa porque el `Dockerfile` usa `COPY . .`: lo que no esté
-excluido termina en la imagen, y por eso sus patrones para archivos sensibles o generados valen
-en cualquier carpeta, no solo en la raíz. Esto es lo que queda dentro:
+El `Dockerfile` usa `COPY . .`: lo que [`.dockerignore`](.dockerignore) no excluya termina en la
+imagen, y por eso sus patrones para archivos sensibles o generados valen en cualquier carpeta, no
+solo en la raíz. Esto es lo que queda dentro:
 
 ```bash
 docker run --rm shipnow-api ls -A /app
 # logs  node_modules  package.json  pnpm-lock.yaml  pnpm-workspace.yaml  src  uploads
 ```
 
-[`tests/unit/docker.test.js`](tests/unit/docker.test.js) falla si alguna de esas exclusiones
-desaparece, si el `Dockerfile` copia un `.env` o declara un secreto, o si `docker-compose.yml`
+[`tests/unit/docker.test.js`](tests/unit/docker.test.js) falla si [`.gitignore`](.gitignore) o
+`.dockerignore` dejan de excluir dependencias, archivos `.env`, registros, cargas, cobertura o
+temporales, si el `Dockerfile` copia un `.env` o declara un secreto, o si `docker-compose.yml`
 pierde el healthcheck, la espera a la base, los volúmenes o deja un secreto escrito.
 
 ## Decisiones y límites conocidos
 
 - **Sin autenticación.** El curso no la incluye: todos los endpoints son de acceso libre y el
   rol de un usuario se indica al crearlo.
-- **Sin transacciones.** Las operaciones que tocan varios documentos se resuelven con operaciones
+- **Sin transacciones.** Las operaciones que tocan varios documentos usan operaciones
   condicionadas y compensaciones (ver [Flujo de negocio](#flujo-de-negocio-de-un-envío)), lo que
   permite usar un MongoDB de un solo nodo, como el de Compose.
-- **El estado de una entrega no se cambia directamente:** sigue al de su pedido.
-- **Eliminar no es cancelar.** Un pedido despachado no se elimina; se conserva con su historial.
-- **Productos.** El catálogo (`/api/products`) viene del primer módulo del curso y es
-  independiente de los envíos: los items de un pedido llevan su propio nombre y precio.
-- **El historial de estados** existe desde esta versión: un pedido guardado antes responde su
-  tracking con el historial vacío.
+- **Productos.** El catálogo (`/api/products`) es independiente de los envíos: los items de un
+  pedido llevan su propio nombre y precio.
 - **Archivos en disco local.** Sirve para una sola instancia; con varias, irían a un
   almacenamiento de objetos.
