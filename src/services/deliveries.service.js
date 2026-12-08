@@ -96,21 +96,18 @@ export class DeliveriesService {
     if (NOT_ASSIGNABLE_ERRORS[pedido.status]) throw new AppError(NOT_ASSIGNABLE_ERRORS[pedido.status]);
     if (pedido.status !== ORDER_STATUS.CREATED) throw new AppError(ERRORS.DELIVERY_ALREADY_ASSIGNED);
 
-    const repartidor = await this.#users.getById(driverId);
-    if (!repartidor) throw new AppError(ERRORS.USER_NOT_FOUND, 'No se encontró el repartidor indicado');
-    if (repartidor.role !== USER_ROLES.DRIVER) {
-      throw new AppError(
-        ERRORS.INVALID_USER_ROLE,
-        `Solo un usuario con rol ${USER_ROLES.DRIVER} puede tomar una entrega`,
-      );
-    }
+    this.#assertIsDriver(await this.#users.getById(driverId));
 
     const pendiente = await this.#repository.getByOrder(orderId);
     if (pendiente?.driver) throw new AppError(ERRORS.DELIVERY_ALREADY_ASSIGNED);
 
     // La reserva es atómica: si dos peticiones piden al mismo repartidor, solo una lo obtiene
     const reservado = await this.#users.reserveById(driverId, USER_ROLES.DRIVER);
-    if (!reservado) throw new AppError(ERRORS.DRIVER_NOT_AVAILABLE);
+    if (!reservado) {
+      // Si entre la lectura y la reserva fue eliminado o cambió de rol, se responde eso
+      this.#assertIsDriver(await this.#users.getById(driverId));
+      throw new AppError(ERRORS.DRIVER_NOT_AVAILABLE);
+    }
 
     // Primero existe la entrega y después el pedido pasa a `assigned`: así, quien cancele el
     // pedido en cualquier momento encuentra la entrega y puede liberar al repartidor
@@ -161,6 +158,17 @@ export class DeliveriesService {
 
     this.#logger.info(`Entrega ${entrega._id} asignada: pedido ${orderId}, repartidor ${driverId}`);
     return this.#repository.getById(entrega._id);
+  }
+
+  /** Lanza el error que corresponde si el usuario no existe o no es un repartidor. */
+  #assertIsDriver(usuario) {
+    if (!usuario) throw new AppError(ERRORS.USER_NOT_FOUND, 'No se encontró el repartidor indicado');
+    if (usuario.role !== USER_ROLES.DRIVER) {
+      throw new AppError(
+        ERRORS.INVALID_USER_ROLE,
+        `Solo un usuario con rol ${USER_ROLES.DRIVER} puede tomar una entrega`,
+      );
+    }
   }
 
   /** Deshace una asignación cuyo pedido dejó de estar en `created` y lanza el error que corresponde. */

@@ -5,6 +5,7 @@ import DeliveryModel from '../src/models/delivery.model.js';
 import UserModel from '../src/models/user.model.js';
 import { deliveriesRepository } from '../src/repositories/deliveries.repository.js';
 import { ordersRepository } from '../src/repositories/orders.repository.js';
+import { usersRepository } from '../src/repositories/users.repository.js';
 import { DELIVERY_PRIORITY, DELIVERY_STATUS, ORDER_STATUS, USER_ROLES } from '../src/constants/index.js';
 import { advanceOrder, assignDriver, createOrder, createUser, EMPTY_PAGE, expectError } from './helpers/api.js';
 import { UNKNOWN_ID } from './helpers/data.js';
@@ -250,6 +251,26 @@ describe('API de entregas (/api/deliveries)', () => {
       expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(false);
       expectError(await asignar((await createOrder(cliente._id))._id), 409, 'DRIVER_NOT_AVAILABLE');
       expect(await DeliveryModel.countDocuments({ driver: repartidor._id, status: DELIVERY_STATUS.ASSIGNED })).to.equal(1);
+    });
+
+    it('si el repartidor se elimina justo antes de reservarlo, responde 404 USER_NOT_FOUND', async () => {
+      const pedido = await createOrder(cliente._id);
+      const original = usersRepository.reserveById;
+      usersRepository.reserveById = async (...argumentos) => {
+        usersRepository.reserveById = original;
+        expect((await request(app).delete(`/api/users/${repartidor._id}`)).status).to.equal(200);
+        return original.apply(usersRepository, argumentos);
+      };
+
+      let response;
+      try {
+        response = await asignar(pedido._id);
+      } finally {
+        usersRepository.reserveById = original;
+      }
+
+      expectError(response, 404, 'USER_NOT_FOUND');
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
     });
 
     it('si falla el paso del pedido a assigned, la asignación se deshace y se puede reintentar', async () => {
