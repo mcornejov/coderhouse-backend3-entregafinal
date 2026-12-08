@@ -97,11 +97,15 @@ function createFileTransport(directory, file) {
   });
 }
 
+/** Una salida sin nivel propio recibe todo lo que el logger deja pasar. */
+const receivesEveryLevel = (transport) => transport.level === undefined;
+
 /**
  * Agrega al logger uno de los archivos de log. El registro no debe detener la aplicación: si el
  * archivo no se puede crear o deja de estar disponible (carpeta sin permisos, disco lleno,
- * carpeta borrada), se avisa una vez y se sigue registrando en las demás salidas. Si no queda
- * ninguna, el logger recurre a la consola en cualquier entorno: es preferible a quedar mudo.
+ * carpeta borrada), se avisa una vez y se sigue registrando en las demás salidas. Si entre ellas
+ * no queda ninguna que reciba todos los niveles (el archivo de errores solo guarda error y
+ * fatal), el logger recurre a la consola en cualquier entorno: es preferible a perder actividad.
  */
 function addFile(logger, directory, file) {
   let transport;
@@ -110,7 +114,9 @@ function addFile(logger, directory, file) {
     if (discarded) return;
     discarded = true;
     if (transport) logger.remove(transport);
-    if (logger.transports.length === 0) logger.add(createConsoleTransport({ colors: false }));
+    if (!logger.transports.some(receivesEveryLevel)) {
+      logger.add(createConsoleTransport({ colors: false }));
+    }
     logger.warning(
       `El archivo de log ${file.CURRENT_NAME} no está disponible; el registro sigue en las demás salidas: ${error.message}`,
     );

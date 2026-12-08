@@ -294,6 +294,42 @@ describe('Logger (Winston)', () => {
       }
     });
 
+    it('si solo falla combined.log, la consola recibe la actividad que error.log no guarda', async () => {
+      // Se interceptan las dos salidas de la consola mientras dura la prueba
+      const escrito = [];
+      const originales = { stdout: process.stdout.write, stderr: process.stderr.write };
+      const interceptar = (chunk) => {
+        escrito.push(String(chunk));
+        return true;
+      };
+      process.stdout.write = interceptar;
+      process.stderr.write = interceptar;
+
+      try {
+        const logger = createLogger({ environment: ENVIRONMENTS.PRODUCTION, directory: carpeta });
+        creados.push(logger);
+        const general = logger.transports.find((transporte) => transporte.level === undefined);
+        general.logStream.write = () => {
+          throw new Error('ENOSPC: no queda espacio en el disco');
+        };
+
+        logger.info('la escritura que falla');
+        logger.info('actividad posterior');
+        logger.error('un error posterior');
+        await waitFor(() => leer(archivoDelDia()).includes('un error posterior'));
+
+        // Quedan el archivo de errores y la consola: sin ella, info y warning se perderían
+        expect(logger.transports).to.have.length(2);
+        expect(logger.transports.filter(esConsola)).to.have.length(1);
+        expect(escrito.join('')).to.match(/ \[warning\] El archivo de log combined\.log no está disponible/);
+        expect(escrito.join('')).to.match(/ \[info\] {4}actividad posterior\n/);
+        expect(escrito.join('')).to.match(/ \[error\] {3}un error posterior\n/);
+      } finally {
+        process.stdout.write = originales.stdout;
+        process.stderr.write = originales.stderr;
+      }
+    });
+
     it('si un archivo falla dentro de una escritura, quien registra no recibe una excepción y el otro archivo sigue', async () => {
       const logger = crear(ENVIRONMENTS.PRODUCTION);
       const lineas = capturar(logger);
