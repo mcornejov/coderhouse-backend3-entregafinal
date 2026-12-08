@@ -229,6 +229,35 @@ describe('API de pedidos (/api/orders)', () => {
       expectError(response, 400, 'INVALID_USER_ROLE');
     });
 
+    it('acepta hasta 50 items y responde 400 VALIDATION_ERROR con uno más, al crear y al modificar', async () => {
+      const items = (cantidad) => Array.from({ length: cantidad }, () => ({ name: 'Caja', quantity: 1, price: 10 }));
+      const crear = (cantidad) =>
+        request(app).post('/api/orders').send(validOrder(cliente._id, { items: items(cantidad) }));
+
+      const enElTope = await crear(50);
+      expect(enElTope.status).to.equal(201);
+      expect(enElTope.body.payload.items).to.have.length(50);
+      expectError(await crear(51), 400, 'VALIDATION_ERROR');
+      expectError(
+        await request(app).put(`/api/orders/${enElTope.body.payload._id}`).send({ items: items(51) }),
+        400,
+        'VALIDATION_ERROR',
+      );
+      expect(await OrderModel.countDocuments()).to.equal(1);
+    });
+
+    it('si el cliente se elimina mientras se crea el pedido, responde 404 USER_NOT_FOUND y el pedido no queda', async () => {
+      const eliminarCliente = async () =>
+        expect((await request(app).delete(`/api/users/${cliente._id}`)).status).to.equal(200);
+
+      const response = await conOtraPeticion(ordersRepository, 'create', { antes: eliminarCliente }, () =>
+        request(app).post('/api/orders').send(validOrder(cliente._id)),
+      );
+
+      expectError(response, 404, 'USER_NOT_FOUND');
+      expect(await OrderModel.countDocuments()).to.equal(0);
+    });
+
     it('si el cliente cambia de rol mientras se crea el pedido, responde 400 INVALID_USER_ROLE y el pedido no queda', async () => {
       const cambiarRol = async () =>
         expect(
@@ -266,6 +295,35 @@ describe('API de pedidos (/api/orders)', () => {
         DELIVERY_STATUS.DELIVERED,
       );
       expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+
+    it('desde cada estado con repartidor, todo paso fuera del recorrido responde 409 y no cambia nada', async () => {
+      // Recorrido válido, escrito aquí y no leído de las constantes: es lo que el test vigila
+      const PASOS_VALIDOS = {
+        [ORDER_STATUS.ASSIGNED]: [ORDER_STATUS.PICKED_UP, ORDER_STATUS.CANCELLED],
+        [ORDER_STATUS.PICKED_UP]: [ORDER_STATUS.IN_TRANSIT],
+        [ORDER_STATUS.IN_TRANSIT]: [ORDER_STATUS.DELIVERED],
+      };
+      const CAMINO = {
+        [ORDER_STATUS.ASSIGNED]: [],
+        [ORDER_STATUS.PICKED_UP]: [ORDER_STATUS.PICKED_UP],
+        [ORDER_STATUS.IN_TRANSIT]: [ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT],
+      };
+
+      for (const [estado, validos] of Object.entries(PASOS_VALIDOS)) {
+        const conductor = await createUser({ email: `repartidor.${estado}@test.com`, role: USER_ROLES.DRIVER });
+        const pedido = await createOrder(cliente._id);
+        expect((await asignar(pedido._id, conductor._id)).status).to.equal(201);
+        await advanceOrder(pedido._id, ...CAMINO[estado]);
+
+        const noPermitidos = Object.values(ORDER_STATUS).filter((destino) => !validos.includes(destino));
+        for (const destino of noPermitidos) {
+          const response = await changeOrderStatus(pedido._id, destino);
+          expectError(response, 409, 'INVALID_STATUS_TRANSITION');
+        }
+        expect((await OrderModel.findById(pedido._id)).status, estado).to.equal(estado);
+        expect((await UserModel.findById(conductor._id)).isAvailable, estado).to.equal(false);
+      }
     });
 
     it('responde 400 INVALID_ORDER_STATUS si el estado no existe o no viene', async () => {
@@ -550,6 +608,19 @@ describe('API de pedidos (/api/orders)', () => {
       // Sin pedidos ni entregas asociados, el cliente y el repartidor ya se pueden eliminar
       expect((await request(app).delete(`/api/users/${cliente._id}`)).status).to.equal(200);
       expect((await request(app).delete(`/api/users/${repartidor._id}`)).status).to.equal(200);
+    });
+
+    it('eliminar un pedido cancelado no libera al repartidor, que ya puede estar en otro pedido', async () => {
+      const cancelado = await createOrder(cliente._id);
+      await asignar(cancelado._id);
+      await advanceOrder(cancelado._id, ORDER_STATUS.CANCELLED);
+      const otro = await createOrder(cliente._id);
+      expect((await asignar(otro._id)).status).to.equal(201);
+
+      expect((await eliminar(cancelado._id)).status).to.equal(200);
+
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(false);
+      expect(await DeliveryModel.countDocuments({ driver: repartidor._id })).to.equal(1);
     });
 
     it('elimina también la entrega pendiente del pedido y el archivo de su comprobante', async () => {
