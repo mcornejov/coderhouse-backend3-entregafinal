@@ -1,0 +1,6 @@
+# Finales de línea LF en cualquier sistema, también en un clon hecho con Git para Windows:
+# los scripts, el Dockerfile y los YAML se usan tal como están en el repositorio
+* text=auto eol=lf
+
+# Los archivos de prueba que se suben en los tests viajan byte a byte: no se convierten
+tests/fixtures/** -text

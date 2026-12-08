@@ -2,7 +2,9 @@ import { expect } from 'chai';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const leer = (nombre) => fs.readFileSync(fileURLToPath(new URL(`../../${nombre}`, import.meta.url)), 'utf8');
+// Los finales de línea se leen siempre como LF, aunque el clon los haya convertido a CRLF
+const leer = (nombre) =>
+  fs.readFileSync(fileURLToPath(new URL(`../../${nombre}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
 /** Entradas de un archivo de exclusiones, sin comentarios ni líneas en blanco. */
 const entradas = (nombre) =>
