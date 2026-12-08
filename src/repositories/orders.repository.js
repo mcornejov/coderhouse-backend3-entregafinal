@@ -1,7 +1,9 @@
 import OrderModel from '../models/order.model.js';
 import { isObjectId } from './objectId.js';
 
-const PUBLIC_PROJECTION = '-__v';
+// El historial de estados no acompaña al pedido en cada respuesta: se consulta en su seguimiento
+const PUBLIC_PROJECTION = '-__v -statusHistory';
+const TRACKING_PROJECTION = 'status priority deliveryAddress statusHistory proof createdAt updatedAt';
 const DEFAULT_SORT = { createdAt: -1, _id: -1 };
 // Datos del cliente que acompañan a cada pedido; nunca su contraseña
 const CUSTOMER_SUMMARY = { path: 'customer', select: 'firstName lastName email' };
@@ -65,6 +67,15 @@ export class OrdersRepository {
   }
 
   /**
+   * @param {string} id
+   * @returns {Promise<object|null>} los datos de seguimiento del pedido (estado, historial de
+   *   estados, dirección, prioridad, comprobante y fechas), o null
+   */
+  async getTracking(id) {
+    return this.#model.findById(id).select(TRACKING_PROJECTION).lean();
+  }
+
+  /**
    * @param {object} datos datos ya validados por el service
    * @returns {Promise<object>} el pedido creado, con el resumen de su cliente
    */
@@ -90,7 +101,7 @@ export class OrdersRepository {
 
   /**
    * Cambia el estado de un pedido solo si sigue en el estado esperado, en una sola operación:
-   * si otra petición lo cambió antes, no se modifica nada.
+   * si otra petición lo cambió antes, no se modifica nada. El paso queda en el historial.
    * @param {string|object} id
    * @param {string} from estado en que debe estar el pedido
    * @param {string} to estado nuevo
@@ -98,10 +109,30 @@ export class OrdersRepository {
    */
   async updateStatus(id, from, to) {
     return this.#model
-      .findOneAndUpdate({ _id: id, status: from }, { $set: { status: to } }, { returnDocument: 'after' })
+      .findOneAndUpdate(
+        { _id: id, status: from },
+        { $set: { status: to }, $push: { statusHistory: { status: to, changedAt: new Date() } } },
+        { returnDocument: 'after' },
+      )
       .select(PUBLIC_PROJECTION)
       .populate(CUSTOMER_SUMMARY)
       .lean();
+  }
+
+  /**
+   * Deshace el último cambio de estado: el pedido vuelve al estado anterior y el paso sale del
+   * historial, como si no hubiera ocurrido. Solo se aplica si el pedido sigue en `from`.
+   * @param {string|object} id
+   * @param {string} from estado que se deshace
+   * @param {string} to estado al que vuelve
+   * @returns {Promise<boolean>} true si el pedido volvió a `to`
+   */
+  async revertStatus(id, from, to) {
+    const resultado = await this.#model.updateOne(
+      { _id: id, status: from },
+      { $set: { status: to }, $pop: { statusHistory: 1 } },
+    );
+    return resultado.modifiedCount === 1;
   }
 
   /**
@@ -147,7 +178,7 @@ export class OrdersRepository {
    * @returns {Promise<void>}
    */
   async restore(documento) {
-    // Se inserta sin pasar por el modelo: conserva su identificador y sus fechas
+    // Se inserta sin pasar por el modelo: conserva su identificador, sus fechas y su historial
     await this.#model.collection.insertOne(documento);
   }
 
@@ -167,19 +198,22 @@ export class OrdersRepository {
   async insertMany(pedidos) {
     const documentos = await this.#model.insertMany(pedidos);
     return documentos.map((documento) => {
-      const { __v, ...pedido } = documento.toObject();
+      const { __v, statusHistory, ...pedido } = documento.toObject();
       return pedido;
     });
   }
 
   /**
-   * Cambia el estado de varios pedidos.
+   * Cambia el estado de varios pedidos y deja el paso en el historial de cada uno.
    * @param {Array<string|object>} ids
    * @param {string} status
    * @returns {Promise<number>} cantidad de pedidos modificados
    */
   async setStatus(ids, status) {
-    const resultado = await this.#model.updateMany({ _id: { $in: ids } }, { $set: { status } });
+    const resultado = await this.#model.updateMany(
+      { _id: { $in: ids } },
+      { $set: { status }, $push: { statusHistory: { status, changedAt: new Date() } } },
+    );
     return resultado.modifiedCount;
   }
 }

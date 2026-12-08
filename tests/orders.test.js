@@ -601,4 +601,157 @@ describe('API de pedidos (/api/orders)', () => {
       }
     });
   });
+
+  describe('GET /api/orders/:oid/tracking', () => {
+    const TRACKING_KEYS = [
+      'order',
+      'status',
+      'priority',
+      'deliveryAddress',
+      'history',
+      'delivery',
+      'proofUploaded',
+      'createdAt',
+      'updatedAt',
+    ];
+    const seguir = (orderId) => request(app).get(`/api/orders/${orderId}/tracking`);
+    const pasos = (response) => response.body.payload.history.map((paso) => paso.status);
+
+    it('un pedido recién creado tiene un solo paso en su historial y todavía no tiene entrega', async () => {
+      const pedido = await createOrder(cliente._id, { priority: DELIVERY_PRIORITY.HIGH });
+
+      const response = await seguir(pedido._id);
+
+      expect(response.status).to.equal(200);
+      expect(response.body).to.have.all.keys('status', 'payload');
+      expect(response.body.status).to.equal('success');
+      expect(response.body.payload).to.have.all.keys(TRACKING_KEYS);
+      expect(response.body.payload).to.deep.include({
+        order: pedido._id,
+        status: ORDER_STATUS.CREATED,
+        priority: DELIVERY_PRIORITY.HIGH,
+        deliveryAddress: pedido.deliveryAddress,
+        delivery: null,
+        proofUploaded: false,
+      });
+      expect(pasos(response)).to.deep.equal([ORDER_STATUS.CREATED]);
+      expect(response.body.payload.history[0]).to.have.all.keys('status', 'changedAt');
+    });
+
+    it('registra cada estado por el que pasa el pedido, en orden y con su fecha, e informa la entrega y el repartidor', async () => {
+      const pedido = await createOrder(cliente._id);
+      const { body: asignacion } = await asignar(pedido._id);
+      await advanceOrder(pedido._id, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT);
+
+      const response = await seguir(pedido._id);
+      const { history, delivery } = response.body.payload;
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload.status).to.equal(ORDER_STATUS.IN_TRANSIT);
+      expect(pasos(response)).to.deep.equal([
+        ORDER_STATUS.CREATED,
+        ORDER_STATUS.ASSIGNED,
+        ORDER_STATUS.PICKED_UP,
+        ORDER_STATUS.IN_TRANSIT,
+      ]);
+      const fechas = history.map((paso) => Date.parse(paso.changedAt));
+      expect(fechas.every((fecha) => !Number.isNaN(fecha))).to.equal(true);
+      expect(fechas).to.deep.equal([...fechas].sort((a, b) => a - b));
+      expect(delivery).to.have.all.keys('_id', 'status', 'driver');
+      expect(delivery).to.include({ _id: asignacion.payload._id, status: DELIVERY_STATUS.IN_TRANSIT });
+      expect(delivery.driver).to.deep.equal({
+        _id: repartidor._id,
+        firstName: repartidor.firstName,
+        lastName: repartidor.lastName,
+        email: repartidor.email,
+      });
+    });
+
+    it('informa si el pedido ya tiene comprobante y termina el historial en delivered', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      await advanceOrder(pedido._id, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT, ORDER_STATUS.DELIVERED);
+      expect((await request(app).post(`/api/orders/${pedido._id}/proof`).attach('proof', FIXTURES.PDF)).status).to.equal(200);
+
+      const response = await seguir(pedido._id);
+
+      expect(response.body.payload.proofUploaded).to.equal(true);
+      expect(response.body.payload.delivery.status).to.equal(DELIVERY_STATUS.DELIVERED);
+      expect(pasos(response).at(-1)).to.equal(ORDER_STATUS.DELIVERED);
+      expect(pasos(response)).to.have.length(5);
+    });
+
+    it('un pedido cancelado antes de tener repartidor queda con dos pasos y sin entrega', async () => {
+      const pedido = await createOrder(cliente._id);
+      await advanceOrder(pedido._id, ORDER_STATUS.CANCELLED);
+
+      const response = await seguir(pedido._id);
+
+      expect(pasos(response)).to.deep.equal([ORDER_STATUS.CREATED, ORDER_STATUS.CANCELLED]);
+      expect(response.body.payload.delivery).to.equal(null);
+    });
+
+    it('una entrega pendiente aparece sin repartidor', async () => {
+      const pedido = await createOrder(cliente._id);
+      await DeliveryModel.create({ order: pedido._id });
+
+      const response = await seguir(pedido._id);
+
+      expect(response.body.payload.delivery).to.include({ status: DELIVERY_STATUS.PENDING, driver: null });
+    });
+
+    it('un cambio de estado que se deshace no deja rastro en el historial', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      const original = deliveriesRepository.setStatusByOrder;
+      deliveriesRepository.setStatusByOrder = async () => {
+        throw new Error('conexión perdida');
+      };
+      try {
+        expect((await changeOrderStatus(pedido._id, ORDER_STATUS.CANCELLED)).status).to.equal(500);
+      } finally {
+        deliveriesRepository.setStatusByOrder = original;
+      }
+
+      expect(pasos(await seguir(pedido._id))).to.deep.equal([ORDER_STATUS.CREATED, ORDER_STATUS.ASSIGNED]);
+    });
+
+    it('el historial no acompaña al pedido en sus demás respuestas', async () => {
+      const pedido = await createOrder(cliente._id);
+      const lista = await request(app).get('/api/orders');
+
+      expect(pedido).to.not.have.property('statusHistory');
+      expect(lista.body.payload[0]).to.have.all.keys(ORDER_KEYS);
+    });
+
+    it('un pedido guardado sin historial responde con el historial vacío', async () => {
+      const pedido = await createOrder(cliente._id);
+      await OrderModel.collection.updateOne({ _id: (await OrderModel.findById(pedido._id))._id }, { $unset: { statusHistory: '' } });
+
+      const response = await seguir(pedido._id);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload.history).to.deep.equal([]);
+    });
+
+    it('los pedidos de la carga de datos de prueba también nacen con historial', async () => {
+      const carga = await request(app).post('/api/mocks/generateData').send({ orders: 2, deliveries: 1 });
+      expect(carga.status).to.equal(201);
+      const asignado = await OrderModel.findOne({ status: ORDER_STATUS.ASSIGNED }).lean();
+      const creado = await OrderModel.findOne({ status: ORDER_STATUS.CREATED }).lean();
+
+      expect(pasos(await seguir(asignado._id))).to.deep.equal([ORDER_STATUS.CREATED, ORDER_STATUS.ASSIGNED]);
+      expect(pasos(await seguir(creado._id))).to.deep.equal([ORDER_STATUS.CREATED]);
+    });
+
+    it('responde 404 ORDER_NOT_FOUND o 400 INVALID_ID según el identificador', async () => {
+      expectError(await seguir(UNKNOWN_ID), 404, 'ORDER_NOT_FOUND');
+      expectError(await seguir('abc'), 400, 'INVALID_ID');
+    });
+
+    it('solo admite GET', async () => {
+      const pedido = await createOrder(cliente._id);
+      expectError(await request(app).post(`/api/orders/${pedido._id}/tracking`), 404, 'ROUTE_NOT_FOUND');
+    });
+  });
 });

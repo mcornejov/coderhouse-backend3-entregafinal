@@ -40,8 +40,8 @@ entregas y productos. Su propósito es gestionar el ciclo de un envío, desde qu
 hasta que un repartidor lo entrega.
 
 **Envíos.** En ShipNow un envío es un **pedido** (\`/api/orders\`): se crea, se consulta, se
-modifica y se elimina ahí. La **entrega** (\`/api/deliveries\`) es la asignación de ese envío a
-un repartidor.
+modifica y se elimina ahí, y su seguimiento está en \`GET /api/orders/{oid}/tracking\`. La
+**entrega** (\`/api/deliveries\`) es la asignación de ese envío a un repartidor.
 
 **Respuestas.** Las respuestas exitosas tienen la forma \`{ "status": "success", "payload": ... }\`
 (las que solo confirman algo llevan \`message\` en lugar de \`payload\`) y toda respuesta de
@@ -81,7 +81,7 @@ const TAGS = [
   { name: 'Users', description: 'Usuarios: clientes, repartidores, comercios y administradores' },
   {
     name: 'Orders',
-    description: 'Envíos: los pedidos de los clientes. Alta, consulta, modificación, eliminación, estados y comprobante de entrega',
+    description: 'Envíos: los pedidos de los clientes. Alta, consulta, modificación, eliminación, estados, seguimiento (tracking) y comprobante de entrega',
   },
   { name: 'Deliveries', description: 'Entregas: asignación de un repartidor a un envío' },
   { name: 'Products', description: 'Catálogo de productos' },

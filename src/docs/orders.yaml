@@ -238,6 +238,38 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /api/orders/{oid}/tracking:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      tags: [Orders]
+      summary: Seguimiento (tracking) de un pedido
+      operationId: getOrderTracking
+      description: |
+        Responde dónde va un envío: su estado actual, el historial de estados por los que pasó
+        (con la fecha de cada cambio), el estado de su entrega, el repartidor que la lleva y si
+        ya tiene comprobante de entrega. Es una consulta: no modifica nada.
+      responses:
+        '200':
+          description: Seguimiento del pedido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderTrackingResponse'
+        '400':
+          $ref: '#/components/responses/InvalidId'
+        '404':
+          description: No existe un pedido con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
   /api/orders/{oid}/status:
     parameters:
       - $ref: '#/components/parameters/OrderId'

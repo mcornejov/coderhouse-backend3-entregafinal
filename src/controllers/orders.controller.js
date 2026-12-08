@@ -34,6 +34,10 @@ export class OrdersController {
     sendSuccess(res, await this.#service.remove(req.params.oid));
   };
 
+  getTracking = async (req, res) => {
+    sendSuccess(res, await this.#service.getTracking(req.params.oid));
+  };
+
   changeStatus = async (req, res) => {
     sendSuccess(res, await this.#service.changeStatus(req.params.oid, req.body));
   };

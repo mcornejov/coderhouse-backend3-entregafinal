@@ -370,10 +370,17 @@ describe('Documentación Swagger (/api/docs)', () => {
       expectDocumented(eliminado, 'delete', '/api/users/{uid}');
     });
 
-    it('modificar y eliminar un pedido responden con la forma documentada', async () => {
+    it('modificar, seguir y eliminar un pedido responden con la forma documentada', async () => {
+      // El primer pedido ya está en camino (seguimiento con entrega y repartidor); el segundo
+      // sigue sin repartidor (seguimiento sin entrega, y se puede modificar y eliminar)
+      const enCamino = await crearPedido();
+      await asignar(enCamino);
+      await cambiarEstado(enCamino, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT);
       const nuevo = await crearPedido();
 
       const casos = [
+        ['get', `/api/orders/${enCamino._id}/tracking`, '/api/orders/{oid}/tracking', undefined],
+        ['get', `/api/orders/${nuevo._id}/tracking`, '/api/orders/{oid}/tracking', undefined],
         ['put', `/api/orders/${nuevo._id}`, '/api/orders/{oid}', { priority: DELIVERY_PRIORITY.LOW }],
         ['delete', `/api/orders/${nuevo._id}`, '/api/orders/{oid}', undefined],
       ];

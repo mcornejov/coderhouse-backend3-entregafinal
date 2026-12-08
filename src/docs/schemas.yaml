@@ -459,7 +459,7 @@ components:
       type: object
       description: |
         Envío de ShipNow: el pedido de un cliente, con lo que se despacha, a dónde va y en qué
-        estado está.
+        estado está. Su historial de estados se consulta en `GET /api/orders/{oid}/tracking`.
       required: [_id, customer, items, deliveryAddress, total, status, priority, proof, createdAt, updatedAt]
       properties:
         _id:
@@ -593,6 +593,101 @@ components:
         deliveryAddress: Av. Apoquindo 4500, oficina 12, Las Condes
         priority: low
 
+    OrderStatusChange:
+      type: object
+      description: Un paso del historial de un pedido.
+      required: [status, changedAt]
+      properties:
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        changedAt:
+          type: string
+          format: date-time
+          description: Momento en que el pedido llegó a ese estado.
+      example:
+        status: assigned
+        changedAt: '2026-11-30T10:40:12.530Z'
+
+    OrderTrackingDelivery:
+      type: object
+      nullable: true
+      description: |
+        Entrega del pedido: su identificador, su estado y su repartidor. Es `null` mientras el
+        pedido no tiene entrega (todavía no se le asignó un repartidor).
+      required: [_id, status, driver]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        driver:
+          $ref: '#/components/schemas/DeliveryDriver'
+      example:
+        _id: 6b0d513fc67316526a3a14f9
+        status: in_transit
+        driver:
+          _id: 6b0d513fc67316526a3a14f7
+          firstName: Diego
+          lastName: Rojas
+          email: diego.rojas@test.com
+
+    OrderTracking:
+      type: object
+      description: Seguimiento (tracking) de un envío.
+      required: [order, status, priority, deliveryAddress, history, delivery, proofUploaded, createdAt, updatedAt]
+      properties:
+        order:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Identificador del pedido.
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        priority:
+          $ref: '#/components/schemas/Priority'
+        deliveryAddress:
+          type: string
+        history:
+          type: array
+          description: Estados por los que pasó el pedido, del primero (`created`) al actual.
+          items:
+            $ref: '#/components/schemas/OrderStatusChange'
+        delivery:
+          $ref: '#/components/schemas/OrderTrackingDelivery'
+        proofUploaded:
+          type: boolean
+          description: Indica si el pedido ya tiene comprobante de entrega.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      example:
+        order: 6b0d513fc67316526a3a14f8
+        status: in_transit
+        priority: high
+        deliveryAddress: Av. Providencia 1234, Santiago
+        history:
+          - status: created
+            changedAt: '2026-11-30T10:34:39.208Z'
+          - status: assigned
+            changedAt: '2026-11-30T10:40:12.530Z'
+          - status: picked_up
+            changedAt: '2026-11-30T11:02:45.101Z'
+          - status: in_transit
+            changedAt: '2026-11-30T11:05:03.874Z'
+        delivery:
+          _id: 6b0d513fc67316526a3a14f9
+          status: in_transit
+          driver:
+            _id: 6b0d513fc67316526a3a14f7
+            firstName: Diego
+            lastName: Rojas
+            email: diego.rojas@test.com
+        proofUploaded: false
+        createdAt: '2026-11-30T10:34:39.208Z'
+        updatedAt: '2026-11-30T11:05:03.874Z'
+
     OrderStatusUpdate:
       type: object
       required: [status]
@@ -609,6 +704,14 @@ components:
           properties:
             payload:
               $ref: '#/components/schemas/Order'
+
+    OrderTrackingResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              $ref: '#/components/schemas/OrderTracking'
 
     OrderListResponse:
       allOf:

@@ -11,6 +11,15 @@ const orderItemSchema = new mongoose.Schema(
   { _id: false },
 );
 
+// Un paso del historial de estados: a qué estado llegó el pedido y cuándo
+const statusChangeSchema = new mongoose.Schema(
+  {
+    status: { type: String, enum: Object.values(ORDER_STATUS), required: true },
+    changedAt: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
 // El modelo solo describe la forma del documento: no calcula el total ni decide el estado.
 const orderSchema = new mongoose.Schema(
   {
@@ -39,6 +48,13 @@ const orderSchema = new mongoose.Schema(
     },
     // Metadatos del comprobante de entrega; null mientras no se haya subido uno
     proof: { type: documentSchema, default: null },
+    // Historial para el seguimiento. Todo pedido nace con un primer paso: su estado inicial
+    statusHistory: {
+      type: [statusChangeSchema],
+      default() {
+        return [{ status: this.status, changedAt: new Date() }];
+      },
+    },
   },
   { timestamps: true },
 );

@@ -231,6 +231,36 @@ export class OrdersService {
   }
 
   /**
+   * Seguimiento de un pedido: en qué estado está, por cuáles pasó y cuándo, quién lo reparte y
+   * si ya tiene comprobante de entrega.
+   *
+   * @param {string} id
+   * @returns {Promise<{ order: unknown, status: string, priority: string, deliveryAddress: string,
+   *   history: Array<{ status: string, changedAt: Date }>, delivery: object|null,
+   *   proofUploaded: boolean, createdAt: Date, updatedAt: Date }>}
+   * @throws {AppError} INVALID_ID u ORDER_NOT_FOUND
+   */
+  async getTracking(id) {
+    if (!this.#repository.isValidId(id)) throw new AppError(ERRORS.INVALID_ID);
+    const pedido = await this.#repository.getTracking(id);
+    if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+    const entrega = await this.#deliveries.getTrackingByOrder(id);
+
+    return {
+      order: pedido._id,
+      status: pedido.status,
+      priority: pedido.priority,
+      deliveryAddress: pedido.deliveryAddress,
+      // Del primer estado al actual. Un pedido guardado antes de existir el historial no lo tiene
+      history: pedido.statusHistory ?? [],
+      delivery: entrega && { _id: entrega._id, status: entrega.status, driver: entrega.driver ?? null },
+      proofUploaded: Boolean(pedido.proof),
+      createdAt: pedido.createdAt,
+      updatedAt: pedido.updatedAt,
+    };
+  }
+
+  /**
    * Cambia el estado de un pedido respetando ORDER_TRANSITIONS. Mantiene coherente la entrega
    * del pedido y, cuando el pedido termina, deja libre a su repartidor.
    *
@@ -271,9 +301,9 @@ export class OrdersService {
     try {
       await this.#syncDelivery(id, nuevo);
     } catch (error) {
-      // Si la entrega no se pudo actualizar, el pedido vuelve a su estado anterior para que
-      // la operación se pueda reintentar
-      await this.#repository.updateStatus(id, nuevo, actual);
+      // Si la entrega no se pudo actualizar, el pedido vuelve a su estado anterior (y el paso
+      // sale de su historial) para que la operación se pueda reintentar
+      await this.#repository.revertStatus(id, nuevo, actual);
       this.#logger.warning(
         `Pedido ${id}: no se pudo actualizar su entrega y el estado volvió a ${actual}`,
       );

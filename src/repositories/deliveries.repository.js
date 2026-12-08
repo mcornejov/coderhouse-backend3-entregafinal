@@ -83,6 +83,15 @@ export class DeliveriesRepository {
   }
 
   /**
+   * @param {string|object} orderId
+   * @returns {Promise<object|null>} estado de la entrega del pedido y resumen de su repartidor
+   *   (null si todavía no tiene), o null si el pedido no tiene entrega
+   */
+  async getTrackingByOrder(orderId) {
+    return this.#model.findOne({ order: orderId }).select('status driver').populate(DRIVER_SUMMARY).lean();
+  }
+
+  /**
    * @param {object} datos datos ya validados por el service
    * @returns {Promise<object>} la entrega creada, sin poblar
    * @throws {AppError} DELIVERY_ALREADY_ASSIGNED si el pedido ya tenía una entrega
