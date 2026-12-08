@@ -46,7 +46,7 @@ puede ejecutar, probar y entender sin más contexto.
 | Arquitectura por capas e integración del flujo de negocio | `Router → Controller → Service → Repository → Model` en todas las rutas de negocio (usuarios, envíos, entregas, productos y mocks); un test lee el código y falla si una capa se salta a otra | [Arquitectura por capas](#arquitectura-por-capas) |
 | Manejo de errores, validaciones y consistencia de respuestas | Un middleware global, `AppError` y un diccionario de 36 códigos; toda respuesta de error tiene la misma forma | [Manejo de errores y validaciones](#manejo-de-errores-y-validaciones) |
 | Documentación, observabilidad y logging | Swagger en `/api/docs` con schemas reutilizables; Winston con `combined.log`, `error.log` y consola solo en desarrollo | [Swagger](#documentación-con-swagger) · [Logging](#logging) |
-| Testing funcional y confiabilidad | Mocha, Chai y Supertest: 525 tests con `npm test`, sobre una base de pruebas independiente, incluido el flujo completo de un envío | [Testing](#testing) |
+| Testing funcional y confiabilidad | Mocha, Chai y Supertest: 544 tests con `npm test`, sobre una base de pruebas independiente, incluido el flujo completo de un envío | [Testing](#testing) |
 | Archivos, Docker y presentación del repositorio | Multer con validación de tipo y tamaño; `Dockerfile` multi-stage, `.dockerignore` y `docker-compose.yml` con API y MongoDB | [Carga de archivos](#carga-de-archivos) · [Docker](#docker) · [Archivos que no se suben](#archivos-que-no-se-suben) |
 
 ## Tecnologías
@@ -360,10 +360,11 @@ npm install
 npm test          # o: pnpm test
 ```
 
-La suite usa **Mocha**, **Chai** y **Supertest**, termina con `525 passing` y recorre el 99 % de
+La suite usa **Mocha**, **Chai** y **Supertest**, termina con `544 passing` y recorre el 99 % de
 las líneas de `src/` (`npm run coverage`). No necesita MongoDB instalado, archivo `.env`, Docker
 ni el servidor levantado, y se puede ejecutar varias veces seguidas: cada grupo de tests limpia
-sus datos.
+sus datos. En Windows, los tests de señales del sistema y de enlaces simbólicos se omiten y
+aparecen como `pending`.
 
 - **Base de pruebas independiente.** [`tests/setup.js`](tests/setup.js) fija el entorno
   (`NODE_ENV=test` y sus propias variables) antes de que se cargue la configuración, así que el
