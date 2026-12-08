@@ -315,6 +315,33 @@ describe('API de entregas (/api/deliveries)', () => {
       expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
     });
 
+    it('si el pedido de una entrega pendiente se cancela después de asignarle el repartidor, la entrega queda cancelada y sin él', async () => {
+      const pedido = await createOrder(cliente._id);
+      const pendiente = await DeliveryModel.create({ order: pedido._id });
+      // La cancelación llega cuando la entrega ya tiene repartidor y el pedido aún no pasa a assigned
+      const original = ordersRepository.updateStatus;
+      ordersRepository.updateStatus = async (...argumentos) => {
+        ordersRepository.updateStatus = original;
+        await advanceOrder(pedido._id, ORDER_STATUS.CANCELLED);
+        return original.apply(ordersRepository, argumentos);
+      };
+
+      let response;
+      try {
+        response = await asignar(pedido._id);
+      } finally {
+        ordersRepository.updateStatus = original;
+      }
+
+      expectError(response, 409, 'ORDER_ALREADY_CANCELLED');
+      const entrega = await DeliveryModel.findById(pendiente._id);
+      expect(entrega.status).to.equal(DELIVERY_STATUS.CANCELLED);
+      expect(entrega.driver).to.equal(null);
+      // Lo liberó la cancelación; puede tomar otro pedido y queda ocupado solo con ese
+      expect((await asignar((await createOrder(cliente._id))._id)).status).to.equal(201);
+      expect(await DeliveryModel.countDocuments({ driver: repartidor._id })).to.equal(1);
+    });
+
     it('completa una entrega pendiente creada por la carga de datos de prueba', async () => {
       await crearEntrega();
       const pendiente = await crearEntregaPendiente();
