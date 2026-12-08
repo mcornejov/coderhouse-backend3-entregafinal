@@ -65,9 +65,22 @@ app.get(DOCS_JSON_PATH, (req, res) => {
 app.get(`${DOCS_PATH}/index.html`, (req, res) => {
   res.redirect(DOCS_PATH);
 });
-// `serve` entrega los recursos estáticos de la página; la página misma responde solo a GET en su
-// ruta, de modo que cualquier otra cosa bajo /api/docs termina en el 404 común
-app.use(DOCS_PATH, swaggerUi.serve);
+// `serve` entrega los recursos estáticos de la página (hojas de estilo, scripts, íconos), todos
+// en su primer nivel. Solo se le pasan las lecturas de ese nivel: la librería respondería su
+// script a cualquier método y a cualquier profundidad, y su `package.json` con un 404 propio.
+// La página misma responde solo a GET en su ruta; todo lo demás termina en el 404 común
+const docsAssets = express.Router();
+docsAssets.use(swaggerUi.serve);
+const DOCS_ASSET_PATH = /^\/[\w.-]*$/;
+const DOCS_ASSET_METHODS = ['GET', 'HEAD'];
+const DOCS_HIDDEN_PATH = '/package.json';
+
+app.use(DOCS_PATH, (req, res, next) => {
+  const esRecurso =
+    DOCS_ASSET_METHODS.includes(req.method) && DOCS_ASSET_PATH.test(req.path) && req.path !== DOCS_HIDDEN_PATH;
+  if (esRecurso) docsAssets(req, res, next);
+  else next();
+});
 app.get(DOCS_PATH, swaggerUi.setup(swaggerSpec, swaggerUiOptions));
 
 app.use(notFoundHandler);

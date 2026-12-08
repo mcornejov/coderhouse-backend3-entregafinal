@@ -141,6 +141,39 @@ describe('Documentación Swagger (/api/docs)', () => {
       expect(response.body.openapi).to.match(/^3\.0\.\d+$/);
     });
 
+    it('entrega los recursos de la página: completos, por partes y a HEAD', async () => {
+      const script = await request(app).get('/api/docs/swagger-ui-init.js');
+      const estilos = await request(app).get('/api/docs/swagger-ui.css');
+      const parte = await request(app).get('/api/docs/swagger-ui.css').set('Range', 'bytes=0-9');
+      const cabeceras = await request(app).head('/api/docs/swagger-ui.css');
+
+      expect(script.status).to.equal(200);
+      expect(script.headers['content-type']).to.match(/javascript/);
+      expect(estilos.status).to.equal(200);
+      expect(estilos.headers['content-type']).to.match(/^text\/css/);
+      expect(parte.status).to.equal(206);
+      expect(parte.text).to.have.length(10);
+      expect(cabeceras.status).to.equal(200);
+    });
+
+    it('un error al entregar un recurso de la página responde JSON, sin las cabeceras del archivo', async () => {
+      const peticiones = [{ Range: 'bytes=99999999-' }, { 'If-Match': '"otra-version"' }];
+
+      for (const cabecera of peticiones) {
+        const response = await request(app).get('/api/docs/swagger-ui.css').set(cabecera);
+
+        expectError(response, 400, 'BAD_REQUEST');
+        expect(response.headers['content-type']).to.match(/^application\/json/);
+        // (Express calcula un ETag nuevo, el de este cuerpo JSON)
+        expect(response.headers).to.not.have.any.keys(
+          'content-range',
+          'accept-ranges',
+          'last-modified',
+          'cache-control',
+        );
+      }
+    });
+
     it('lo que no es la documentación responde el 404 común, también bajo /api/docs', async () => {
       const casos = [
         await request(app).get('/api/docs/no-existe'),
@@ -148,6 +181,16 @@ describe('Documentación Swagger (/api/docs)', () => {
         await request(app).post('/api/docs.json'),
       ];
       for (const response of casos) expectError(response, 404, 'ROUTE_NOT_FOUND');
+      // Los recursos de la página se leen, y solo en su primer nivel; el package.json de la
+      // librería no es parte de la documentación
+      const recursos = [
+        await request(app).post('/api/docs/swagger-ui-init.js'),
+        await request(app).delete('/api/docs/swagger-ui-init.js'),
+        await request(app).get('/api/docs/a/b/swagger-ui-init.js'),
+        await request(app).get('/api/docs/package.json'),
+        await request(app).post('/api/docs/x/package.json'),
+      ];
+      for (const response of recursos) expectError(response, 404, 'ROUTE_NOT_FOUND');
       // La página de ejemplo que trae la librería no queda expuesta
       const ejemplo = await request(app).get('/api/docs/index.html');
       expect(ejemplo.status).to.equal(302);

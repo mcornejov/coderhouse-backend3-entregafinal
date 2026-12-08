@@ -12,6 +12,10 @@ function crearRes({ headersSent = false } = {}) {
       this.statusCode = codigo;
       return this;
     },
+    type() {
+      return this;
+    },
+    removeHeader() {},
     json(cuerpo) {
       this.body = cuerpo;
       return this;

@@ -13,6 +13,15 @@ const JSON_SYNTAX_ERROR_TYPE = 'entity.parse.failed';
 // MongoNetworkError, MongooseServerSelectionError, …)
 const DATABASE_ERROR_NAME = /^Mongo/;
 const SERVER_ERROR_STATUS = 500;
+// Cabeceras que describen un archivo estático. Si el error nació al entregarlo (un rango
+// imposible, una condición que no se cumple), ya estaban puestas y no valen para esta respuesta
+const STATIC_FILE_HEADERS = Object.freeze([
+  'Content-Range',
+  'Accept-Ranges',
+  'ETag',
+  'Last-Modified',
+  'Cache-Control',
+]);
 
 /**
  * Busca en el diccionario el error que corresponde a una falla que no es un AppError.
@@ -103,6 +112,8 @@ export function createErrorHandler({ exposeDetails = false, logger = appLogger }
       if (details !== undefined) body.details = details;
     }
 
-    res.status(statusCode).json(body);
+    for (const cabecera of STATIC_FILE_HEADERS) res.removeHeader(cabecera);
+    // El tipo se fija de forma explícita: `json()` respeta un Content-Type puesto antes
+    res.status(statusCode).type('json').json(body);
   };
 }
