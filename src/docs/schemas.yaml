@@ -275,7 +275,7 @@ components:
     # ---------- Usuarios ----------
     User:
       type: object
-      description: Usuario de ShipNow. La contraseña nunca se devuelve.
+      description: Usuario de ShipNow (cliente, repartidor, comercio o administrador). La contraseña nunca se devuelve.
       required: [_id, firstName, lastName, email, role, isAvailable, documents, createdAt, updatedAt]
       properties:
         _id:
@@ -457,7 +457,9 @@ components:
 
     Order:
       type: object
-      description: Pedido de un cliente.
+      description: |
+        Envío de ShipNow: el pedido de un cliente, con lo que se despacha, a dónde va y en qué
+        estado está.
       required: [_id, customer, items, deliveryAddress, total, status, priority, proof, createdAt, updatedAt]
       properties:
         _id:
@@ -565,6 +567,31 @@ components:
             price: 1500
         deliveryAddress: Av. Providencia 1234, Santiago
         priority: high
+
+    OrderUpdate:
+      type: object
+      description: |
+        Campos que se pueden modificar mientras el pedido está `created`; hay que enviar al menos
+        uno. El cliente y el estado no se cambian aquí, y cualquier otro campo se ignora.
+      minProperties: 1
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: Reemplaza la lista completa de items; el total se vuelve a calcular.
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        deliveryAddress:
+          type: string
+          minLength: 5
+          maxLength: 200
+          description: Entre 5 y 200 caracteres, sin contar los espacios de los extremos, y con al menos una letra o un número.
+        priority:
+          $ref: '#/components/schemas/Priority'
+      example:
+        deliveryAddress: Av. Apoquindo 4500, oficina 12, Las Condes
+        priority: low
 
     OrderStatusUpdate:
       type: object
@@ -1195,6 +1222,12 @@ components:
         status: error
         error: ORDER_ALREADY_CANCELLED
         message: El pedido fue cancelado y no puede modificarse
+    ORDER_NOT_EDITABLE:
+      summary: Pedido con repartidor asignado
+      value:
+        status: error
+        error: ORDER_NOT_EDITABLE
+        message: 'El pedido ya tiene un repartidor asignado: no se puede modificar ni eliminar'
     DELIVERY_NOT_FOUND:
       summary: Entrega inexistente
       value:

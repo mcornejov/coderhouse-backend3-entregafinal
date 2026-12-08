@@ -148,6 +148,25 @@ export class DeliveriesRepository {
   }
 
   /**
+   * Deja la entrega de un pedido con la prioridad indicada.
+   * @param {string|object} orderId
+   * @param {string} priority
+   * @returns {Promise<void>} no hace nada si el pedido no tiene entrega
+   */
+  async setPriorityByOrder(orderId, priority) {
+    await this.#model.updateOne({ order: orderId }, { $set: { priority } });
+  }
+
+  /**
+   * Elimina la entrega de un pedido.
+   * @param {string|object} orderId
+   * @returns {Promise<void>} no hace nada si el pedido no tiene entrega
+   */
+  async deleteByOrder(orderId) {
+    await this.#model.deleteOne({ order: orderId });
+  }
+
+  /**
    * @param {string|object} driverId
    * @returns {Promise<boolean>} true si el usuario figura como repartidor de alguna entrega
    */

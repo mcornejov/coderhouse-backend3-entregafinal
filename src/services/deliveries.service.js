@@ -142,6 +142,13 @@ export class DeliveriesService {
     );
     if (!asignado) await this.#undoAssignment({ orderId, driverId, entrega, eraPendiente: Boolean(pendiente) });
 
+    // La prioridad del pedido pudo modificarse mientras se asignaba; desde `assigned` ya no
+    // cambia, así que la entrega queda con la definitiva
+    const prioridadEntrega = pendiente ? entrega.priority : pedido.priority;
+    if (asignado.priority !== prioridadEntrega) {
+      await this.#repository.setPriorityByOrder(orderId, asignado.priority);
+    }
+
     this.#logger.info(`Entrega ${entrega._id} asignada: pedido ${orderId}, repartidor ${driverId}`);
     return this.#repository.getById(entrega._id);
   }
@@ -149,6 +156,15 @@ export class DeliveriesService {
   /** Deshace una asignación cuyo pedido dejó de estar en `created` y lanza el error que corresponde. */
   async #undoAssignment({ orderId, driverId, entrega, eraPendiente }) {
     const pedido = await this.#orders.getById(orderId);
+    if (!pedido) {
+      // El pedido fue eliminado mientras se le asignaba el repartidor: su entrega no debe quedar
+      await this.#repository.deleteById(entrega._id);
+      await this.#users.setAvailability([driverId], true);
+      this.#logger.warning(
+        `Asignación deshecha: el pedido ${orderId} fue eliminado mientras se le asignaba el repartidor ${driverId}`,
+      );
+      throw new AppError(ERRORS.ORDER_NOT_FOUND);
+    }
     if (eraPendiente) {
       // La entrega ya existía: queda sin repartidor y en el estado que le corresponde a su pedido
       const estado = DELIVERY_STATUS_FOR_ORDER[pedido?.status] ?? DELIVERY_STATUS.PENDING;

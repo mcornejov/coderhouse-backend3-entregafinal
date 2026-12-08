@@ -74,6 +74,21 @@ export class OrdersRepository {
   }
 
   /**
+   * Modifica los datos de un pedido solo si sigue en el estado esperado, en una sola operación.
+   * @param {string} id
+   * @param {string} status estado en que debe estar el pedido
+   * @param {object} cambios campos ya validados por el service
+   * @returns {Promise<object|null>} el pedido actualizado, o null si no existe o no está en `status`
+   */
+  async updateIfStatus(id, status, cambios) {
+    return this.#model
+      .findOneAndUpdate({ _id: id, status }, { $set: cambios }, { returnDocument: 'after', runValidators: true })
+      .select(PUBLIC_PROJECTION)
+      .populate(CUSTOMER_SUMMARY)
+      .lean();
+  }
+
+  /**
    * Cambia el estado de un pedido solo si sigue en el estado esperado, en una sola operación:
    * si otra petición lo cambió antes, no se modifica nada.
    * @param {string|object} id
@@ -113,6 +128,27 @@ export class OrdersRepository {
    */
   async deleteById(id) {
     await this.#model.deleteOne({ _id: id });
+  }
+
+  /**
+   * Elimina un pedido solo si está en uno de los estados indicados, en una sola operación.
+   * @param {string} id
+   * @param {readonly string[]} statuses estados en que se permite eliminarlo
+   * @returns {Promise<object|null>} el documento eliminado, completo (sirve para `restore`), o
+   *   null si no existe o está en otro estado
+   */
+  async deleteIfStatus(id, statuses) {
+    return this.#model.findOneAndDelete({ _id: id, status: { $in: statuses } }).lean();
+  }
+
+  /**
+   * Vuelve a guardar, tal como estaba, un pedido que `deleteIfStatus` eliminó.
+   * @param {object} documento el documento que devolvió `deleteIfStatus`
+   * @returns {Promise<void>}
+   */
+  async restore(documento) {
+    // Se inserta sin pasar por el modelo: conserva su identificador y sus fechas
+    await this.#model.collection.insertOne(documento);
   }
 
   /**

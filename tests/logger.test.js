@@ -171,6 +171,23 @@ describe('Logger: /loggerTest y registro de eventos de la API', () => {
       ]);
     });
 
+    it('modificar y eliminar un pedido quedan como info, y un intento rechazado, como warning', async () => {
+      const cliente = await createUser();
+      const pedido = await createOrder(cliente._id);
+      logs.registros.length = 0;
+
+      await request(app).put(`/api/orders/${pedido._id}`).send({ priority: 'high', deliveryAddress: 'Av. Apoquindo 4500' });
+      await request(app).put(`/api/orders/${pedido._id}`).send({});
+      await request(app).delete(`/api/orders/${pedido._id}`);
+
+      expect(mensajes('info')).to.deep.equal([
+        `Pedido ${pedido._id} modificado: deliveryAddress, priority`,
+        `Pedido eliminado: ${pedido._id} (estaba en estado created)`,
+      ]);
+      expect(mensajes('warning')).to.have.length(1);
+      expect(mensajes('warning')[0]).to.include(`400 VALIDATION_ERROR en PUT /api/orders/${pedido._id}`);
+    });
+
     it('un pedido rechazado no deja registro de creación', async () => {
       await request(app).post('/api/orders').send(validOrder(UNKNOWN_ID));
 

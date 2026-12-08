@@ -29,6 +29,7 @@ const DEFINITIONS = [
   ['INVALID_STATUS_TRANSITION', 409, 'El pedido no puede pasar a ese estado desde su estado actual'],
   ['ORDER_ALREADY_DELIVERED', 409, 'El pedido ya fue entregado y no puede modificarse'],
   ['ORDER_ALREADY_CANCELLED', 409, 'El pedido fue cancelado y no puede modificarse'],
+  ['ORDER_NOT_EDITABLE', 409, 'El pedido ya tiene un repartidor asignado: no se puede modificar ni eliminar'],
 
   // Entregas
   ['DELIVERY_NOT_FOUND', 404, 'No se encontró la entrega solicitada'],

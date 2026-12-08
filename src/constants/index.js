@@ -68,6 +68,12 @@ export const ORDER_TRANSITIONS = Object.freeze({
   [ORDER_STATUS.CANCELLED]: Object.freeze([]),
 });
 
+/** Estado en que un pedido todavía se puede modificar: antes de que se le asigne un repartidor. */
+export const ORDER_EDITABLE_STATUS = ORDER_STATUS.CREATED;
+
+/** Estados en que un pedido se puede eliminar: sin repartidor asignado o ya cancelado. */
+export const ORDER_DELETABLE_STATUSES = Object.freeze([ORDER_STATUS.CREATED, ORDER_STATUS.CANCELLED]);
+
 /** Estado que toma la entrega de un pedido cuando el pedido llega a cada estado. */
 export const DELIVERY_STATUS_FOR_ORDER = Object.freeze({
   [ORDER_STATUS.IN_TRANSIT]: DELIVERY_STATUS.IN_TRANSIT,

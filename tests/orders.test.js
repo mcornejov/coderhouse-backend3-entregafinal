@@ -2,12 +2,14 @@ import { expect } from 'chai';
 import request from 'supertest';
 import app from '../src/app.js';
 import DeliveryModel from '../src/models/delivery.model.js';
+import OrderModel from '../src/models/order.model.js';
 import UserModel from '../src/models/user.model.js';
 import { deliveriesRepository } from '../src/repositories/deliveries.repository.js';
 import { DELIVERY_PRIORITY, DELIVERY_STATUS, ORDER_STATUS, USER_ROLES } from '../src/constants/index.js';
 import { advanceOrder, assignDriver, changeOrderStatus, createOrder, createUser, EMPTY_PAGE, PAGE_KEYS, expectError } from './helpers/api.js';
 import { UNKNOWN_ID, validOrder } from './helpers/data.js';
 import { clearDatabase } from './helpers/database.js';
+import { clearUploads, FIXTURES, storedFiles } from './helpers/files.js';
 
 const ORDER_KEYS = [
   '_id',
@@ -307,6 +309,296 @@ describe('API de pedidos (/api/orders)', () => {
         DELIVERY_STATUS.CANCELLED,
       );
       expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+  });
+
+  describe('PUT /api/orders/:oid', () => {
+    const modificar = (orderId, cambios) => request(app).put(`/api/orders/${orderId}`).send(cambios);
+
+    it('modifica la dirección y la prioridad de un pedido sin repartidor, y conserva lo demás', async () => {
+      const pedido = await createOrder(cliente._id);
+
+      const response = await modificar(pedido._id, {
+        deliveryAddress: '  Av. Apoquindo 4500, oficina 12  ',
+        priority: DELIVERY_PRIORITY.HIGH,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(response.body).to.have.all.keys('status', 'payload');
+      expect(response.body.status).to.equal('success');
+      expect(response.body.payload).to.have.all.keys(ORDER_KEYS);
+      expect(response.body.payload).to.include({
+        _id: pedido._id,
+        deliveryAddress: 'Av. Apoquindo 4500, oficina 12',
+        priority: DELIVERY_PRIORITY.HIGH,
+        status: ORDER_STATUS.CREATED,
+        total: pedido.total,
+      });
+      expect(response.body.payload.items).to.deep.equal(pedido.items);
+      expect(response.body.payload.customer).to.deep.equal(pedido.customer);
+    });
+
+    it('al cambiar los items vuelve a calcular el total, y el cambio queda guardado', async () => {
+      const pedido = await createOrder(cliente._id);
+      const items = [{ name: 'Tubo de planos', quantity: 3, price: 1200.5, sku: 'no-se-guarda' }];
+
+      const response = await modificar(pedido._id, { items });
+      const guardado = await request(app).get(`/api/orders/${pedido._id}`);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload.total).to.equal(3601.5);
+      expect(guardado.body.payload.items).to.deep.equal([{ name: 'Tubo de planos', quantity: 3, price: 1200.5 }]);
+      expect(guardado.body.payload.total).to.equal(3601.5);
+    });
+
+    it('ignora el cliente, el estado y el total que vengan en el cuerpo', async () => {
+      const pedido = await createOrder(cliente._id);
+
+      const response = await modificar(pedido._id, {
+        priority: DELIVERY_PRIORITY.LOW,
+        customer: repartidor._id,
+        status: ORDER_STATUS.DELIVERED,
+        total: 1,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload).to.include({ status: ORDER_STATUS.CREATED, total: pedido.total });
+      expect(response.body.payload.customer._id).to.equal(cliente._id);
+    });
+
+    it('responde 400 VALIDATION_ERROR si no viene ningún campo modificable o algún valor es inválido', async () => {
+      const pedido = await createOrder(cliente._id);
+      const invalidos = [
+        {},
+        { customer: repartidor._id },
+        { deliveryAddress: 'abc' },
+        { deliveryAddress: 12345 },
+        { priority: 'urgente' },
+        { items: [{ name: 'Caja', quantity: 0, price: 10 }] },
+        { items: [{ name: 'Caja', quantity: 1, price: -1 }] },
+        { items: ['caja'] },
+      ];
+
+      for (const cambios of invalidos) {
+        expectError(await modificar(pedido._id, cambios), 400, 'VALIDATION_ERROR');
+      }
+      expectError(await request(app).put(`/api/orders/${pedido._id}`).send([]), 400, 'VALIDATION_ERROR');
+      // Nada de lo rechazado modificó el pedido
+      expect((await request(app).get(`/api/orders/${pedido._id}`)).body.payload).to.deep.equal(pedido);
+    });
+
+    it('responde 400 ORDER_ITEMS_REQUIRED si los items vienen vacíos o no son una lista', async () => {
+      const pedido = await createOrder(cliente._id);
+
+      expectError(await modificar(pedido._id, { items: [] }), 400, 'ORDER_ITEMS_REQUIRED');
+      expectError(await modificar(pedido._id, { items: 'caja' }), 400, 'ORDER_ITEMS_REQUIRED');
+    });
+
+    it('responde 404 ORDER_NOT_FOUND o 400 INVALID_ID según el identificador', async () => {
+      expectError(await modificar(UNKNOWN_ID, { priority: DELIVERY_PRIORITY.LOW }), 404, 'ORDER_NOT_FOUND');
+      expectError(await modificar('abc', { priority: DELIVERY_PRIORITY.LOW }), 400, 'INVALID_ID');
+    });
+
+    it('responde 409 ORDER_NOT_EDITABLE cuando el pedido ya tiene repartidor, y no lo modifica', async () => {
+      const pedido = await createOrder(cliente._id);
+      expect((await asignar(pedido._id)).status).to.equal(201);
+
+      for (const estado of [ORDER_STATUS.ASSIGNED, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT]) {
+        if (estado !== ORDER_STATUS.ASSIGNED) await advanceOrder(pedido._id, estado);
+        expectError(await modificar(pedido._id, { deliveryAddress: 'Otra dirección 123' }), 409, 'ORDER_NOT_EDITABLE');
+      }
+      expect((await request(app).get(`/api/orders/${pedido._id}`)).body.payload.deliveryAddress).to.equal(
+        pedido.deliveryAddress,
+      );
+    });
+
+    it('responde 409 con el código de su estado final si el pedido ya fue entregado o cancelado', async () => {
+      const entregado = await createOrder(cliente._id);
+      await asignar(entregado._id);
+      await advanceOrder(entregado._id, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT, ORDER_STATUS.DELIVERED);
+      const cancelado = await createOrder(cliente._id);
+      await advanceOrder(cancelado._id, ORDER_STATUS.CANCELLED);
+
+      expectError(await modificar(entregado._id, { priority: DELIVERY_PRIORITY.LOW }), 409, 'ORDER_ALREADY_DELIVERED');
+      expectError(await modificar(cancelado._id, { priority: DELIVERY_PRIORITY.LOW }), 409, 'ORDER_ALREADY_CANCELLED');
+    });
+
+    it('la prioridad nueva llega a la entrega pendiente del pedido', async () => {
+      const pedido = await createOrder(cliente._id, { priority: DELIVERY_PRIORITY.LOW });
+      // Una entrega pendiente, como las que deja la carga de datos de prueba sin repartidores
+      await DeliveryModel.create({ order: pedido._id, priority: DELIVERY_PRIORITY.LOW });
+
+      expect((await modificar(pedido._id, { priority: DELIVERY_PRIORITY.HIGH })).status).to.equal(200);
+
+      expect((await DeliveryModel.findOne({ order: pedido._id })).priority).to.equal(DELIVERY_PRIORITY.HIGH);
+    });
+
+    it('si la prioridad cambia mientras se asigna el repartidor, la entrega queda con la definitiva', async () => {
+      const pedido = await createOrder(cliente._id, { priority: DELIVERY_PRIORITY.LOW });
+      // La modificación ocurre después de que la asignación leyó el pedido y antes de que lo pase a assigned
+      const original = deliveriesRepository.create;
+      deliveriesRepository.create = async (datos) => {
+        const entrega = await original.call(deliveriesRepository, datos);
+        expect((await modificar(pedido._id, { priority: DELIVERY_PRIORITY.HIGH })).status).to.equal(200);
+        return entrega;
+      };
+
+      let response;
+      try {
+        response = await asignar(pedido._id);
+      } finally {
+        deliveriesRepository.create = original;
+      }
+
+      expect(response.status).to.equal(201);
+      expect(response.body.payload.priority).to.equal(DELIVERY_PRIORITY.HIGH);
+      expect(response.body.payload.order.priority).to.equal(DELIVERY_PRIORITY.HIGH);
+    });
+  });
+
+  describe('DELETE /api/orders/:oid', () => {
+    const eliminar = (orderId) => request(app).delete(`/api/orders/${orderId}`);
+
+    beforeEach(clearUploads);
+
+    it('elimina un pedido sin repartidor: lo devuelve y deja de existir', async () => {
+      const pedido = await createOrder(cliente._id);
+
+      const response = await eliminar(pedido._id);
+
+      expect(response.status).to.equal(200);
+      expect(response.body).to.have.all.keys('status', 'payload');
+      expect(response.body.status).to.equal('success');
+      expect(response.body.payload).to.deep.equal(pedido);
+      expectError(await request(app).get(`/api/orders/${pedido._id}`), 404, 'ORDER_NOT_FOUND');
+      expectError(await eliminar(pedido._id), 404, 'ORDER_NOT_FOUND');
+    });
+
+    it('elimina un pedido cancelado junto con su entrega, sin tocar al repartidor ya liberado', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      await advanceOrder(pedido._id, ORDER_STATUS.CANCELLED);
+
+      const response = await eliminar(pedido._id);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload).to.include({ _id: pedido._id, status: ORDER_STATUS.CANCELLED });
+      expect(await DeliveryModel.countDocuments({ order: pedido._id })).to.equal(0);
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+      // Sin pedidos ni entregas asociados, el cliente y el repartidor ya se pueden eliminar
+      expect((await request(app).delete(`/api/users/${cliente._id}`)).status).to.equal(200);
+      expect((await request(app).delete(`/api/users/${repartidor._id}`)).status).to.equal(200);
+    });
+
+    it('elimina también la entrega pendiente del pedido y el archivo de su comprobante', async () => {
+      const pedido = await createOrder(cliente._id);
+      await DeliveryModel.create({ order: pedido._id });
+      const carga = await request(app).post(`/api/orders/${pedido._id}/proof`).attach('proof', FIXTURES.PNG);
+      expect(carga.status).to.equal(200);
+      expect(storedFiles()).to.have.length(1);
+
+      const response = await eliminar(pedido._id);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload.proof.fileName).to.equal(carga.body.payload.proof.fileName);
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
+      expect(storedFiles()).to.be.empty;
+    });
+
+    it('responde 409 ORDER_NOT_EDITABLE si el pedido tiene repartidor o va en camino, y lo conserva', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+
+      for (const estado of [ORDER_STATUS.ASSIGNED, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT]) {
+        if (estado !== ORDER_STATUS.ASSIGNED) await advanceOrder(pedido._id, estado);
+        expectError(await eliminar(pedido._id), 409, 'ORDER_NOT_EDITABLE');
+      }
+      expect((await request(app).get(`/api/orders/${pedido._id}`)).status).to.equal(200);
+      expect(await DeliveryModel.countDocuments({ order: pedido._id })).to.equal(1);
+    });
+
+    it('responde 409 ORDER_ALREADY_DELIVERED si el pedido ya fue entregado', async () => {
+      const pedido = await createOrder(cliente._id);
+      await asignar(pedido._id);
+      await advanceOrder(pedido._id, ORDER_STATUS.PICKED_UP, ORDER_STATUS.IN_TRANSIT, ORDER_STATUS.DELIVERED);
+
+      const response = await eliminar(pedido._id);
+
+      expectError(response, 409, 'ORDER_ALREADY_DELIVERED');
+      expect(response.body.message).to.equal('Un pedido entregado no se puede eliminar');
+    });
+
+    it('responde 404 ORDER_NOT_FOUND o 400 INVALID_ID según el identificador', async () => {
+      expectError(await eliminar(UNKNOWN_ID), 404, 'ORDER_NOT_FOUND');
+      expectError(await eliminar('abc'), 400, 'INVALID_ID');
+      expectError(await eliminar('zzzzzzzzzzzzzzzzzzzzzzzz'), 400, 'INVALID_ID');
+    });
+
+    it('si no se puede eliminar la entrega, el pedido se restaura tal como estaba y se puede reintentar', async () => {
+      const pedido = await createOrder(cliente._id);
+      await DeliveryModel.create({ order: pedido._id });
+      const antes = await OrderModel.findById(pedido._id).lean();
+      const original = deliveriesRepository.deleteByOrder;
+      deliveriesRepository.deleteByOrder = async () => {
+        throw new Error('conexión perdida');
+      };
+
+      let fallida;
+      try {
+        fallida = await eliminar(pedido._id);
+      } finally {
+        deliveriesRepository.deleteByOrder = original;
+      }
+
+      expectError(fallida, 500, 'INTERNAL_SERVER_ERROR');
+      expect(await OrderModel.findById(pedido._id).lean()).to.deep.equal(antes);
+      expect(await DeliveryModel.countDocuments({ order: pedido._id })).to.equal(1);
+      expect((await eliminar(pedido._id)).status).to.equal(200);
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
+    });
+
+    it('si el pedido se elimina mientras se le asigna un repartidor, la asignación se deshace', async () => {
+      const pedido = await createOrder(cliente._id);
+      // La eliminación ocurre justo después de guardarse la entrega y antes de asignar el pedido
+      const original = deliveriesRepository.create;
+      deliveriesRepository.create = async (datos) => {
+        const entrega = await original.call(deliveriesRepository, datos);
+        expect((await eliminar(pedido._id)).status).to.equal(200);
+        return entrega;
+      };
+
+      let response;
+      try {
+        response = await asignar(pedido._id);
+      } finally {
+        deliveriesRepository.create = original;
+      }
+
+      expectError(response, 404, 'ORDER_NOT_FOUND');
+      expect(await DeliveryModel.countDocuments()).to.equal(0);
+      expect((await UserModel.findById(repartidor._id)).isAvailable).to.equal(true);
+    });
+
+    it('eliminar y asignar a la vez nunca dejan una entrega sin pedido ni a un repartidor retenido', async () => {
+      for (let ronda = 0; ronda < 5; ronda += 1) {
+        const pedido = await createOrder(cliente._id);
+
+        const [eliminacion, asignacion] = await Promise.all([eliminar(pedido._id), asignar(pedido._id)]);
+
+        const existe = (await OrderModel.countDocuments({ _id: pedido._id })) === 1;
+        const entregas = await DeliveryModel.countDocuments({ order: pedido._id });
+        const libre = (await UserModel.findById(repartidor._id)).isAvailable;
+        // Gana una de las dos: o el pedido se eliminó (sin entrega, repartidor libre) o quedó asignado
+        expect([eliminacion.status, asignacion.status], `ronda ${ronda}`).to.satisfy(
+          ([borrado, asignado]) => (borrado === 200) !== (asignado === 201),
+        );
+        expect({ existe, entregas, libre }, `ronda ${ronda}`).to.deep.equal(
+          eliminacion.status === 200
+            ? { existe: false, entregas: 0, libre: true }
+            : { existe: true, entregas: 1, libre: false },
+        );
+        if (existe) await advanceOrder(pedido._id, ORDER_STATUS.CANCELLED);
+      }
     });
   });
 });

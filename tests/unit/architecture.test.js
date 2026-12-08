@@ -241,6 +241,7 @@ describe('Constantes del dominio', () => {
       'LOG_LEVEL',
       'LOG_LEVEL_PRIORITY',
       'ORDER_TRANSITIONS',
+      'ORDER_DELETABLE_STATUSES',
       'DELIVERY_STATUS_FOR_ORDER',
       'DELIVERY_FINAL_STATUSES',
       'MOCK_LIMITS',

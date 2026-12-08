@@ -8,6 +8,8 @@ import {
   DELIVERY_PRIORITY,
   DELIVERY_STATUS_FOR_ORDER,
   DOCUMENT_TYPES,
+  ORDER_DELETABLE_STATUSES,
+  ORDER_EDITABLE_STATUS,
   ORDER_LIMITS,
   ORDER_STATUS,
   ORDER_TRANSITIONS,
@@ -29,6 +31,8 @@ import {
 const STATUSES = Object.values(ORDER_STATUS);
 const PRIORITIES = Object.values(DELIVERY_PRIORITY);
 const ITEM_FIELDS = Object.freeze(['name', 'quantity', 'price']);
+// Campos que se pueden modificar en un pedido; el cliente no cambia y el estado tiene su endpoint
+const UPDATE_FIELDS = Object.freeze(['items', 'deliveryAddress', 'priority']);
 // Error con que se responde al intentar modificar un pedido que ya terminó
 const FINAL_STATUS_ERRORS = Object.freeze({
   [ORDER_STATUS.DELIVERED]: ERRORS.ORDER_ALREADY_DELIVERED,
@@ -109,8 +113,8 @@ export class OrdersService {
     }
     const { customer, items, deliveryAddress, priority } = body;
 
-    if (!Array.isArray(items) || items.length === 0) throw new AppError(ERRORS.ORDER_ITEMS_REQUIRED);
-    this.#assertValidOrderData({ customer, items, deliveryAddress, priority });
+    this.#assertHasItems(items);
+    this.#assertValidOrderData({ customer, items, deliveryAddress, priority }, ['customer', 'deliveryAddress']);
 
     const cliente = await this.#users.getById(customer);
     if (!cliente) {
@@ -126,13 +130,10 @@ export class OrdersService {
       );
     }
 
-    const itemsLimpios = items.map((item) => pickDefined(item, ITEM_FIELDS));
     const pedido = await this.#repository.create({
       customer,
-      items: itemsLimpios,
-      deliveryAddress: deliveryAddress.trim(),
+      ...this.#toStoredData({ items, deliveryAddress }),
       priority: priority ?? DELIVERY_PRIORITY.NORMAL,
-      total: calculateOrderTotal(itemsLimpios),
       status: DEFAULT_ORDER_STATUS,
     });
 
@@ -150,6 +151,83 @@ export class OrdersService {
 
     this.#logger.info(`Pedido creado: ${pedido._id} (cliente ${customer}, total ${pedido.total})`);
     return pedido;
+  }
+
+  /**
+   * Modifica los items, la dirección o la prioridad de un pedido que todavía no tiene
+   * repartidor. Si cambian los items, el total se vuelve a calcular. El cliente no se cambia y
+   * el estado tiene su propio endpoint: esos campos se ignoran.
+   *
+   * @param {string} id
+   * @param {unknown} body uno o más de `{ items, deliveryAddress, priority }`
+   * @returns {Promise<object>} el pedido actualizado
+   * @throws {AppError} INVALID_ID, VALIDATION_ERROR, ORDER_ITEMS_REQUIRED, ORDER_NOT_FOUND,
+   *   ORDER_NOT_EDITABLE, ORDER_ALREADY_DELIVERED u ORDER_ALREADY_CANCELLED
+   */
+  async update(id, body) {
+    if (!this.#repository.isValidId(id)) throw new AppError(ERRORS.INVALID_ID);
+    if (!isPlainObject(body)) {
+      throw new AppError(ERRORS.VALIDATION_ERROR, 'El cuerpo de la petición debe ser un objeto JSON');
+    }
+
+    const cambios = pickDefined(body, UPDATE_FIELDS);
+    if (Object.keys(cambios).length === 0) {
+      throw new AppError(
+        ERRORS.VALIDATION_ERROR,
+        `Debes enviar al menos un campo para actualizar: ${UPDATE_FIELDS.join(', ')}`,
+      );
+    }
+    if (cambios.items !== undefined) this.#assertHasItems(cambios.items);
+    this.#assertValidOrderData(cambios);
+
+    // La condición va en la misma operación: si justo se le asigna un repartidor, no se modifica
+    const actualizado = await this.#repository.updateIfStatus(
+      id,
+      ORDER_EDITABLE_STATUS,
+      this.#toStoredData(cambios),
+    );
+    if (!actualizado) await this.#throwMissingOrLocked(id);
+
+    // Un pedido sin repartidor puede tener una entrega pendiente: hereda la prioridad nueva
+    if (cambios.priority !== undefined) {
+      await this.#deliveries.setPriorityByOrder(id, cambios.priority);
+    }
+
+    this.#logger.info(`Pedido ${id} modificado: ${Object.keys(cambios).join(', ')}`);
+    return actualizado;
+  }
+
+  /**
+   * Elimina un pedido que no llegó a despacharse: recién creado (sin repartidor) o cancelado.
+   * Con él se eliminan su entrega, si tenía una, y el archivo de su comprobante.
+   *
+   * @param {string} id
+   * @returns {Promise<object>} el pedido eliminado
+   * @throws {AppError} INVALID_ID, ORDER_NOT_FOUND, ORDER_NOT_EDITABLE u ORDER_ALREADY_DELIVERED
+   */
+  async remove(id) {
+    const pedido = await this.getById(id);
+
+    // La condición va en la misma operación: si justo se le asigna un repartidor, no se elimina
+    const eliminado = await this.#repository.deleteIfStatus(id, ORDER_DELETABLE_STATUSES);
+    if (!eliminado) await this.#throwMissingOrLocked(id, { deleting: true });
+
+    try {
+      await this.#deliveries.deleteByOrder(id);
+    } catch (error) {
+      // Una entrega no puede quedar apuntando a un pedido que no existe: el pedido vuelve a
+      // guardarse tal como estaba y la operación se puede reintentar
+      await this.#repository.restore(eliminado);
+      this.#logger.warning(`Pedido ${id}: no se pudo eliminar su entrega y el pedido fue restaurado`);
+      throw error;
+    }
+
+    // El archivo del comprobante ya no pertenece a nadie
+    if (eliminado.proof) await this.#documents.remove([eliminado.proof]);
+
+    this.#logger.info(`Pedido eliminado: ${id} (estaba en estado ${eliminado.status})`);
+    // Los datos son los del documento eliminado; el resumen del cliente, el que se leyó al inicio
+    return { ...pedido, ...this.#toStoredView(eliminado), customer: pedido.customer };
   }
 
   /**
@@ -273,6 +351,37 @@ export class OrdersService {
     }
   }
 
+  /** Lanza el error que explica por qué un pedido no se pudo modificar o eliminar. */
+  async #throwMissingOrLocked(id, { deleting = false } = {}) {
+    const pedido = await this.#repository.getById(id);
+    if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+    if (deleting && pedido.status === ORDER_STATUS.DELIVERED) {
+      throw new AppError(ERRORS.ORDER_ALREADY_DELIVERED, 'Un pedido entregado no se puede eliminar');
+    }
+    throw new AppError(FINAL_STATUS_ERRORS[pedido.status] ?? ERRORS.ORDER_NOT_EDITABLE);
+  }
+
+  /** Deja los datos recibidos como se guardan: textos sin espacios sobrantes y total calculado. */
+  #toStoredData({ items, deliveryAddress, priority }) {
+    const datos = {};
+    if (items !== undefined) {
+      datos.items = items.map((item) => pickDefined(item, ITEM_FIELDS));
+      datos.total = calculateOrderTotal(datos.items);
+    }
+    if (deliveryAddress !== undefined) datos.deliveryAddress = deliveryAddress.trim();
+    if (priority !== undefined) datos.priority = priority;
+    return datos;
+  }
+
+  /** Datos de un pedido que forman parte de sus respuestas, a partir del documento guardado. */
+  #toStoredView({ items, deliveryAddress, total, status, priority, proof, createdAt, updatedAt }) {
+    return { items, deliveryAddress, total, status, priority, proof, createdAt, updatedAt };
+  }
+
+  #assertHasItems(items) {
+    if (!Array.isArray(items) || items.length === 0) throw new AppError(ERRORS.ORDER_ITEMS_REQUIRED);
+  }
+
   #assertKnownStatus(status) {
     if (!STATUSES.includes(status)) {
       throw new AppError(
@@ -282,8 +391,13 @@ export class OrdersService {
     }
   }
 
-  #assertValidOrderData({ customer, items, deliveryAddress, priority }) {
+  /**
+   * Valida los datos de un pedido. Un campo se revisa si viene o si está entre los obligatorios:
+   * así sirve para crear (todo lo necesario) y para modificar (solo lo que se envía).
+   */
+  #assertValidOrderData({ customer, items, deliveryAddress, priority }, required = []) {
     const problemas = [];
+    const revisar = (nombre, valor) => valor !== undefined || required.includes(nombre);
     const {
       ADDRESS_MIN_LENGTH,
       ADDRESS_MAX_LENGTH,
@@ -293,12 +407,13 @@ export class OrdersService {
       MAX_ITEM_PRICE,
     } = ORDER_LIMITS;
 
-    if (!this.#users.isValidId(customer)) {
+    if (revisar('customer', customer) && !this.#users.isValidId(customer)) {
       problemas.push('customer debe ser el identificador de un usuario');
     }
     if (
-      !isTextBetween(deliveryAddress, ADDRESS_MIN_LENGTH, ADDRESS_MAX_LENGTH) ||
-      !hasLetterOrDigit(deliveryAddress)
+      revisar('deliveryAddress', deliveryAddress) &&
+      (!isTextBetween(deliveryAddress, ADDRESS_MIN_LENGTH, ADDRESS_MAX_LENGTH) ||
+        !hasLetterOrDigit(deliveryAddress))
     ) {
       problemas.push(
         `deliveryAddress debe ser un texto de ${ADDRESS_MIN_LENGTH} a ${ADDRESS_MAX_LENGTH} caracteres`,
@@ -307,11 +422,11 @@ export class OrdersService {
     if (priority !== undefined && !PRIORITIES.includes(priority)) {
       problemas.push(`priority debe ser uno de: ${PRIORITIES.join(', ')}`);
     }
-    if (items.length > MAX_ITEMS) {
+    if (items !== undefined && items.length > MAX_ITEMS) {
       problemas.push(`items admite como máximo ${MAX_ITEMS} elementos`);
     }
 
-    const itemsValidos = items.every(
+    const itemsValidos = (items ?? []).every(
       (item) =>
         isPlainObject(item) &&
         isTextBetween(item.name, 1, ITEM_NAME_MAX_LENGTH) &&

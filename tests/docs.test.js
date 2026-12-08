@@ -14,6 +14,7 @@ import DeliveryModel from '../src/models/delivery.model.js';
 import { usersRepository } from '../src/repositories/users.repository.js';
 import { ordersRepository } from '../src/repositories/orders.repository.js';
 import {
+  DELIVERY_PRIORITY,
   DELIVERY_STATUS,
   DOCUMENT_TYPES,
   ORDER_STATUS,
@@ -369,6 +370,22 @@ describe('Documentación Swagger (/api/docs)', () => {
       expectDocumented(eliminado, 'delete', '/api/users/{uid}');
     });
 
+    it('modificar y eliminar un pedido responden con la forma documentada', async () => {
+      const nuevo = await crearPedido();
+
+      const casos = [
+        ['put', `/api/orders/${nuevo._id}`, '/api/orders/{oid}', { priority: DELIVERY_PRIORITY.LOW }],
+        ['delete', `/api/orders/${nuevo._id}`, '/api/orders/{oid}', undefined],
+      ];
+      for (const [method, ruta, plantilla, cuerpo] of casos) {
+        const peticion = request(app)[method](ruta);
+        const response = await (cuerpo === undefined ? peticion : peticion.send(cuerpo));
+
+        expect(response.status, `${method.toUpperCase()} ${plantilla}`).to.equal(200);
+        expectDocumented(response, method, plantilla);
+      }
+    });
+
     it('el cuerpo de ejemplo de cada endpoint es aceptado tal cual, cambiando solo los identificadores', async () => {
       const cliente = await crearCliente();
       const repartidor = await crearRepartidor();
@@ -379,14 +396,18 @@ describe('Documentación Swagger (/api/docs)', () => {
       const referencias = { customer: cliente._id, order: pedido._id, driver: repartidor._id };
       // El ejemplo de alta de usuario usa un email que cada corrida debe poder registrar
       const ajustes = { email: 'ejemplo.documentado@test.com' };
-      // El orden importa: la asignación necesita el pedido `created` (antes del cambio de estado) y
-      // al repartidor libre (antes de la carga de datos de prueba, que ocupa a los disponibles)
-      const turno = ({ ruta }) => (ruta.startsWith('/api/mocks') ? 2 : Number(ruta.endsWith('/status')));
+      // El orden importa: el pedido se modifica mientras no tiene repartidor; la asignación lo
+      // necesita `created` (antes del cambio de estado) y al repartidor libre (antes de la carga
+      // de datos de prueba, que ocupa a los disponibles)
+      const turno = ({ id, ruta }) => {
+        if (id === 'PUT /api/orders/{oid}') return -1;
+        return ruta.startsWith('/api/mocks') ? 2 : Number(ruta.endsWith('/status'));
+      };
       const conCuerpo = operationsOf(resolved)
         .filter(({ operation }) => operation.requestBody?.content[JSON_TYPE])
         .sort((a, b) => turno(a) - turno(b));
 
-      expect(conCuerpo).to.have.length(8);
+      expect(conCuerpo).to.have.length(9);
       for (const { id, ruta, method, operation } of conCuerpo) {
         const ejemplo = { ...operation.requestBody.content[JSON_TYPE].schema.example };
         for (const [campo, valor] of Object.entries({ ...referencias, ...ajustes })) {
@@ -646,7 +667,11 @@ describe('Documentación Swagger (/api/docs)', () => {
           request(app)[method](conIds(ruta)).set('Content-Type', `${JSON_TYPE}; charset=latin1`).send('{}'),
         USER_NOT_FOUND: ({ method, ruta }) => enviar(method, conIds(ruta), method === 'put' ? { firstName: 'Ana' } : undefined),
         ORDER_NOT_FOUND: ({ method, ruta }) =>
-          enviar(method, conIds(ruta), method === 'patch' ? { status: ORDER_STATUS.CANCELLED } : undefined),
+          enviar(
+            method,
+            conIds(ruta),
+            { patch: { status: ORDER_STATUS.CANCELLED }, put: { priority: DELIVERY_PRIORITY.LOW } }[method],
+          ),
         DELIVERY_NOT_FOUND: ({ method, ruta }) => enviar(method, conIds(ruta)),
         PRODUCT_NOT_FOUND: ({ method, ruta }) => enviar(method, conIds(ruta), method === 'put' ? { stock: 1 } : undefined),
         INVALID_MOCK_AMOUNT: ({ method, ruta }) => enviar(method, `${ruta}?qty=0`),
@@ -697,6 +722,20 @@ describe('Documentación Swagger (/api/docs)', () => {
         'POST /api/orders INVALID_USER_ROLE': async () =>
           enviar('post', '/api/orders', validOrder((await crearRepartidor())._id)),
         'POST /api/orders USER_NOT_FOUND': () => enviar('post', '/api/orders', validOrder(UNKNOWN_ID)),
+        'PUT /api/orders/{oid} VALIDATION_ERROR': async () =>
+          enviar('put', `/api/orders/${(await crearPedido())._id}`, { customer: UNKNOWN_ID }),
+        'PUT /api/orders/{oid} ORDER_ITEMS_REQUIRED': async () =>
+          enviar('put', `/api/orders/${(await crearPedido())._id}`, { items: [] }),
+        'PUT /api/orders/{oid} ORDER_NOT_EDITABLE': async () =>
+          enviar('put', `/api/orders/${(await pedidoAsignado())._id}`, { priority: DELIVERY_PRIORITY.LOW }),
+        'PUT /api/orders/{oid} ORDER_ALREADY_DELIVERED': async () =>
+          enviar('put', `/api/orders/${(await pedidoEntregado())._id}`, { priority: DELIVERY_PRIORITY.LOW }),
+        'PUT /api/orders/{oid} ORDER_ALREADY_CANCELLED': async () =>
+          enviar('put', `/api/orders/${(await pedidoCancelado())._id}`, { priority: DELIVERY_PRIORITY.LOW }),
+        'DELETE /api/orders/{oid} ORDER_NOT_EDITABLE': async () =>
+          enviar('delete', `/api/orders/${(await pedidoAsignado())._id}`),
+        'DELETE /api/orders/{oid} ORDER_ALREADY_DELIVERED': async () =>
+          enviar('delete', `/api/orders/${(await pedidoEntregado())._id}`),
         'PATCH /api/orders/{oid}/status INVALID_ORDER_STATUS': async () => estado(await crearPedido(), 'on_the_way'),
         'PATCH /api/orders/{oid}/status INVALID_STATUS_TRANSITION': async () =>
           estado(await crearPedido(), ORDER_STATUS.DELIVERED),

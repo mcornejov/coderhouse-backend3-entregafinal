@@ -4,7 +4,7 @@ paths:
       tags: [Orders]
       summary: Listar pedidos
       operationId: listOrders
-      description: Devuelve los pedidos, del más nuevo al más antiguo, cada uno con el resumen de su cliente. Admite filtrar por estado. Los resultados van paginados; sin parámetros se devuelve la primera página, de 10 resultados.
+      description: Devuelve los pedidos (los envíos de ShipNow), del más nuevo al más antiguo, cada uno con el resumen de su cliente. Admite filtrar por estado. Los resultados van paginados; sin parámetros se devuelve la primera página, de 10 resultados.
       parameters:
         - name: status
           in: query
@@ -120,6 +120,121 @@ paths:
               examples:
                 ORDER_NOT_FOUND:
                   $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    put:
+      tags: [Orders]
+      summary: Modificar un pedido
+      operationId: updateOrder
+      description: |
+        Modifica `items`, `deliveryAddress` o `priority` de un pedido que **todavía no tiene
+        repartidor** (estado `created`). Si cambian los items, la API vuelve a calcular el `total`.
+        El cliente no se puede cambiar y el estado tiene su propio endpoint
+        (`PATCH /api/orders/{oid}/status`); cualquier otro campo se ignora.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderUpdate'
+      responses:
+        '200':
+          description: Pedido actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          description: Identificador inválido, ningún campo modificable, lista de items vacía, valor inválido o cuerpo que no es JSON válido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                VALIDATION_ERROR:
+                  summary: Ningún campo modificable
+                  value:
+                    status: error
+                    error: VALIDATION_ERROR
+                    message: 'Debes enviar al menos un campo para actualizar: items, deliveryAddress, priority'
+                ORDER_ITEMS_REQUIRED:
+                  $ref: '#/components/examples/ORDER_ITEMS_REQUIRED'
+                INVALID_ID:
+                  $ref: '#/components/examples/INVALID_ID'
+                BAD_REQUEST:
+                  $ref: '#/components/examples/BAD_REQUEST'
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '404':
+          description: No existe un pedido con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '409':
+          description: El pedido ya tiene repartidor asignado, ya fue entregado o fue cancelado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_EDITABLE:
+                  $ref: '#/components/examples/ORDER_NOT_EDITABLE'
+                ORDER_ALREADY_DELIVERED:
+                  $ref: '#/components/examples/ORDER_ALREADY_DELIVERED'
+                ORDER_ALREADY_CANCELLED:
+                  $ref: '#/components/examples/ORDER_ALREADY_CANCELLED'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags: [Orders]
+      summary: Eliminar un pedido
+      operationId: deleteOrder
+      description: |
+        Elimina un pedido que no llegó a despacharse: uno recién creado, sin repartidor
+        (`created`), o uno cancelado (`cancelled`). Junto con el pedido se eliminan su entrega,
+        si tenía una, y el archivo de su comprobante. Un pedido con repartidor asignado, en
+        camino o entregado no se elimina; para detener un pedido `assigned` hay que cancelarlo.
+      responses:
+        '200':
+          description: Pedido eliminado; se devuelve tal como estaba.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          $ref: '#/components/responses/InvalidId'
+        '404':
+          description: No existe un pedido con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '409':
+          description: El pedido ya tiene repartidor asignado o ya fue entregado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_EDITABLE:
+                  $ref: '#/components/examples/ORDER_NOT_EDITABLE'
+                ORDER_ALREADY_DELIVERED:
+                  summary: Pedido entregado
+                  value:
+                    status: error
+                    error: ORDER_ALREADY_DELIVERED
+                    message: Un pedido entregado no se puede eliminar
         '500':
           $ref: '#/components/responses/ServerError'
 
