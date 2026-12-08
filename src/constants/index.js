@@ -152,6 +152,13 @@ export const UPLOAD_FOLDERS = Object.freeze({
 /** Subcarpeta donde espera un archivo recién recibido, hasta que su carga se valida. */
 export const UPLOAD_TEMP_FOLDER = 'tmp';
 
+/**
+ * Antigüedad desde la que un archivo de la carpeta temporal se considera abandonado. Una carga
+ * en curso es mucho más reciente: así, al iniciar no se borra la de otra instancia que comparta
+ * la carpeta.
+ */
+export const UPLOAD_TEMP_MAX_AGE_MS = 60 * 60 * 1000;
+
 /** Carpeta de cargas cuando no se define UPLOADS_DIR. */
 export const DEFAULT_UPLOADS_DIR = 'uploads';
 

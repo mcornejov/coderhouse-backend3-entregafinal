@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanOriginalName, createFileStorage } from '../../src/utils/fileStorage.js';
-import { DOCUMENT_TYPES, UPLOAD_LIMITS } from '../../src/constants/index.js';
+import { DOCUMENT_TYPES, UPLOAD_LIMITS, UPLOAD_TEMP_MAX_AGE_MS } from '../../src/constants/index.js';
 
 describe('Almacenamiento de archivos (utils/fileStorage.js)', () => {
   let carpeta;
@@ -51,17 +51,35 @@ describe('Almacenamiento de archivos (utils/fileStorage.js)', () => {
     expect(createFileStorage({ root: relativa }).tempDirectory).to.equal(path.join(root, 'tmp'));
   });
 
-  it('al crearse, borra lo que una carga interrumpida dejó en la carpeta temporal', () => {
-    fs.writeFileSync(path.join(root, 'tmp', '1796613342261-9888f468cc6ed883.pdf'), 'a medias');
+  /** Deja un archivo en la carpeta de cargas como si se hubiera escrito hace `antiguedadMs`. */
+  function escribirAntiguo(relativa, antiguedadMs) {
+    const ruta = path.join(root, relativa);
+    fs.writeFileSync(ruta, 'x');
+    const fecha = new Date(Date.now() - antiguedadMs);
+    fs.utimesSync(ruta, fecha, fecha);
+  }
+
+  it('al crearse, borra lo que una carga interrumpida dejó hace tiempo en la carpeta temporal', () => {
+    const antiguo = 2 * UPLOAD_TEMP_MAX_AGE_MS;
+    escribirAntiguo('tmp/1796613342261-9888f468cc6ed883.pdf', antiguo);
     // Solo borra archivos con la forma de los nombres que genera el servidor
-    fs.writeFileSync(path.join(root, 'tmp', '.gitkeep'), '');
-    fs.writeFileSync(path.join(root, 'tmp', 'notas.txt'), 'de otra persona');
-    fs.writeFileSync(path.join(root, 'proofs', '1796613342324-f152822518dc94d3.png'), 'x');
+    escribirAntiguo('tmp/.gitkeep', antiguo);
+    escribirAntiguo('tmp/notas.txt', antiguo);
+    escribirAntiguo('proofs/1796613342324-f152822518dc94d3.png', antiguo);
 
     createFileStorage({ root });
 
     expect(fs.readdirSync(path.join(root, 'tmp')).sort()).to.deep.equal(['.gitkeep', 'notas.txt']);
     expect(fs.readdirSync(path.join(root, 'proofs'))).to.deep.equal(['1796613342324-f152822518dc94d3.png']);
+  });
+
+  it('al crearse, no toca un archivo temporal reciente: puede ser la carga en curso de otra instancia', () => {
+    const enCurso = '1796613342261-9888f468cc6ed883.pdf';
+    escribirAntiguo(`tmp/${enCurso}`, UPLOAD_TEMP_MAX_AGE_MS / 2);
+
+    createFileStorage({ root });
+
+    expect(fs.readdirSync(path.join(root, 'tmp'))).to.deep.equal([enCurso]);
   });
 
   it('si la carpeta no se puede preparar, falla con un error de configuración que nombra UPLOADS_DIR', () => {
@@ -181,6 +199,14 @@ describe('Almacenamiento de archivos (utils/fileStorage.js)', () => {
     it('quita los caracteres de control y acota el largo', () => {
       expect(cleanOriginalName('ce\u0000du\nla\r.pdf')).to.equal('cedula.pdf');
       expect(cleanOriginalName('a'.repeat(1000))).to.have.length(UPLOAD_LIMITS.ORIGINAL_NAME_MAX_LENGTH);
+    });
+
+    it('si el corte cae en medio de un emoji, no deja su mitad', () => {
+      const casiLleno = 'a'.repeat(UPLOAD_LIMITS.ORIGINAL_NAME_MAX_LENGTH - 1);
+
+      expect(cleanOriginalName(`${casiLleno}😀.pdf`)).to.equal(casiLleno);
+      // Un emoji que cabe completo se conserva
+      expect(cleanOriginalName('foto 😀.png')).to.equal('foto 😀.png');
     });
 
     it('quita los saltos de línea Unicode y las marcas que invierten el sentido del texto', () => {

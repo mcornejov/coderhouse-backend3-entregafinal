@@ -1,8 +1,13 @@
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { config, ConfigError } from '../config/env.config.js';
-import { UPLOAD_FOLDERS, UPLOAD_LIMITS, UPLOAD_TEMP_FOLDER } from '../constants/index.js';
+import {
+  UPLOAD_FOLDERS,
+  UPLOAD_LIMITS,
+  UPLOAD_TEMP_FOLDER,
+  UPLOAD_TEMP_MAX_AGE_MS,
+} from '../constants/index.js';
 
 // Código con que el sistema de archivos informa que el archivo no existe
 const NOT_FOUND_CODE = 'ENOENT';
@@ -14,6 +19,7 @@ const GENERATED_NAME = /^\d+-[0-9a-f]+\.\w+$/;
 // nombre puede mostrarse con otra extensión)
 const PATH_SEPARATORS = /[\\/]/;
 const UNSAFE_CHARACTERS = /[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/gu;
+const HALF_CHARACTER_AT_END = /[\uD800-\uDBFF]$/;
 
 /**
  * Deja el nombre original de un archivo apto para guardarlo como dato: sin carpetas, sin
@@ -27,7 +33,9 @@ export function cleanOriginalName(nombre) {
     .at(-1)
     .replace(UNSAFE_CHARACTERS, '')
     .trim()
-    .slice(0, UPLOAD_LIMITS.ORIGINAL_NAME_MAX_LENGTH);
+    .slice(0, UPLOAD_LIMITS.ORIGINAL_NAME_MAX_LENGTH)
+    // El corte puede caer en medio de un carácter de dos unidades (un emoji): su mitad se descarta
+    .replace(HALF_CHARACTER_AT_END, '');
   return limpio || 'archivo';
 }
 
@@ -56,9 +64,14 @@ export function createFileStorage({ root }) {
     for (const carpeta of [UPLOAD_TEMP_FOLDER, ...Object.values(UPLOAD_FOLDERS)]) {
       mkdirSync(path.join(absoluteRoot, carpeta), { recursive: true });
     }
-    // Lo que quedó en la carpeta temporal es de cargas que un cierre abrupto dejó a medias
+    // Lo que lleva tiempo en la carpeta temporal es de cargas que un cierre abrupto dejó a
+    // medias. Lo reciente no se toca: puede ser la carga en curso de otra instancia
+    const limite = Date.now() - UPLOAD_TEMP_MAX_AGE_MS;
     for (const resto of readdirSync(tempDirectory)) {
-      if (GENERATED_NAME.test(resto)) rmSync(path.join(tempDirectory, resto), { force: true });
+      if (!GENERATED_NAME.test(resto)) continue;
+      const ruta = path.join(tempDirectory, resto);
+      const datos = statSync(ruta, { throwIfNoEntry: false });
+      if (datos && datos.mtimeMs < limite) rmSync(ruta, { force: true });
     }
   } catch (error) {
     throw new ConfigError(
