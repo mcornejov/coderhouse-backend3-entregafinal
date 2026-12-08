@@ -2,7 +2,7 @@ paths:
   /api/orders:
     get:
       tags: [Orders]
-      summary: Listar pedidos
+      summary: Listar envíos (pedidos)
       operationId: listOrders
       description: Devuelve los pedidos (los envíos de ShipNow), del más nuevo al más antiguo, cada uno con el resumen de su cliente. Admite filtrar por estado. Los resultados van paginados; sin parámetros se devuelve la primera página, de 10 resultados.
       parameters:
@@ -36,7 +36,7 @@ paths:
           $ref: '#/components/responses/ServerError'
     post:
       tags: [Orders]
-      summary: Crear un pedido
+      summary: Crear un envío (pedido)
       operationId: createOrder
       description: |
         Crea un pedido para un cliente existente (un usuario con rol `user`). La API calcula el
@@ -99,7 +99,7 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     get:
       tags: [Orders]
-      summary: Obtener un pedido
+      summary: Obtener un envío (pedido)
       operationId: getOrder
       description: Devuelve un pedido por su identificador, con sus items y el resumen de su cliente.
       responses:
@@ -124,7 +124,7 @@ paths:
           $ref: '#/components/responses/ServerError'
     put:
       tags: [Orders]
-      summary: Modificar un pedido
+      summary: Modificar un envío (pedido)
       operationId: updateOrder
       description: |
         Modifica `items`, `deliveryAddress` o `priority` de un pedido que **todavía no tiene
@@ -195,7 +195,7 @@ paths:
           $ref: '#/components/responses/ServerError'
     delete:
       tags: [Orders]
-      summary: Eliminar un pedido
+      summary: Eliminar un envío (pedido)
       operationId: deleteOrder
       description: |
         Elimina un pedido que no llegó a despacharse: uno recién creado, sin repartidor
@@ -243,7 +243,7 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     get:
       tags: [Orders]
-      summary: Seguimiento (tracking) de un pedido
+      summary: Seguimiento (tracking) de un envío
       operationId: getOrderTracking
       description: |
         Responde dónde va un envío: su estado actual, el historial de estados por los que pasó
@@ -275,7 +275,7 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     patch:
       tags: [Orders]
-      summary: Cambiar el estado de un pedido
+      summary: Cambiar el estado de un envío (pedido)
       operationId: updateOrderStatus
       description: |
         Cambios permitidos: `created` → `cancelled`; `assigned` → `picked_up` o `cancelled`;
@@ -347,7 +347,7 @@ paths:
       - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Orders]
-      summary: Subir el comprobante de entrega de un pedido
+      summary: Subir el comprobante de entrega de un envío (pedido)
       operationId: uploadOrderProof
       description: |
         Recibe un archivo en un formulario `multipart/form-data` y lo asocia al pedido como su

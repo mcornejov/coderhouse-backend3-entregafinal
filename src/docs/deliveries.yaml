@@ -36,7 +36,7 @@ paths:
           $ref: '#/components/responses/ServerError'
     post:
       tags: [Deliveries]
-      summary: Asignar un repartidor a un pedido
+      summary: Asignar un repartidor a un envío (pedido)
       operationId: assignDelivery
       description: |
         Crea la entrega de un pedido en estado `created` (o completa la que estaba `pending`) y se
