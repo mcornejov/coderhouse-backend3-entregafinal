@@ -101,7 +101,9 @@ export function createErrorHandler({ exposeDetails = false, logger = appLogger }
       const deliberado = esAppError && error.cause === undefined;
       // Se registra como objeto: así la traza no se pierde aunque la URL traiga un "%"
       logger.error({ message: `${origen}: ${original}`, stack: deliberado ? undefined : traceOf(error) });
-    } else {
+    } else if (!req.socket?.destroyed) {
+      // Si el cliente ya cortó la conexión, nadie recibe este error: la petición queda
+      // registrada como abortada y no como un rechazo que no ocurrió
       logger.warning(`${origen}: ${message}`);
     }
 

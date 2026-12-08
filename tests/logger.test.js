@@ -110,6 +110,36 @@ describe('Logger: /loggerTest y registro de eventos de la API', () => {
   });
 
   describe('errores', () => {
+    it('una carga que el cliente abandona queda como abortada, sin el aviso de un 400 que nadie recibió', async () => {
+      const usuario = await createUser();
+      const servidor = app.listen(0);
+      await new Promise((resolve) => servidor.once('listening', resolve));
+      const ruta = `/api/users/${usuario._id}/documents`;
+      const inicio =
+        '--limite\r\nContent-Disposition: form-data; name="document"; filename="a.pdf"\r\n' +
+        'Content-Type: application/pdf\r\n\r\n';
+
+      try {
+        const peticion = http.request({
+          port: servidor.address().port,
+          method: 'POST',
+          path: ruta,
+          headers: { 'Content-Type': 'multipart/form-data; boundary=limite', 'Content-Length': 1024 * 1024 },
+        });
+        peticion.on('error', () => {});
+        // Llega el comienzo del archivo, pero nunca el resto
+        peticion.write(inicio + 'x'.repeat(64 * 1024));
+        await waitFor(() => peticion.socket?.bytesWritten > 0);
+        peticion.destroy();
+
+        expect(await esperarHttp(`POST ${ruta} abortada`)).to.equal(true);
+        expect(mensajes('warning')).to.deep.equal([]);
+        expect(mensajes('error')).to.deep.equal([]);
+      } finally {
+        await new Promise((resolve) => servidor.close(resolve));
+      }
+    });
+
     it('una ruta inexistente queda como warning', async () => {
       await request(app).get('/api/noexiste');
 
