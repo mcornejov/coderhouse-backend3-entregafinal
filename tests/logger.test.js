@@ -391,6 +391,26 @@ describe('Logger: registro con el servidor real', () => {
       }
     });
 
+    it('con una lista de servidores mal escrita avisa una sola línea por stderr, sin la traza de Node', async function () {
+      this.timeout(20000);
+      // La coma final deja un servidor vacío: el driver, además de rechazar la conexión, lanza
+      // un error fuera de ella
+      const servidor = await startServer(
+        { NODE_ENV: 'production', MONGODB_URI: 'mongodb://127.0.0.1:1,/shipnow' },
+        { mustListen: false },
+      );
+
+      try {
+        expect(await servidor.exited).to.equal(1);
+        expect(servidor.stderr()).to.match(/^No fue posible conectar a MongoDB: .*\n$/);
+        expect(servidor.stdout()).to.equal('');
+        // El detalle no se pierde: queda en el archivo de errores
+        expect(servidor.errorLog()).to.match(/ \[fatal\] {3}No fue posible conectar a MongoDB/);
+      } finally {
+        await servidor.stop();
+      }
+    });
+
     it('en desarrollo el aviso sale una sola vez por stderr, con el formato del logger', async function () {
       this.timeout(20000);
       const servidor = await startServer(

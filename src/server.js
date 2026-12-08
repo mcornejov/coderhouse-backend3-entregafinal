@@ -59,6 +59,7 @@ async function start() {
   // siguiente paso. Sin esto, un proceso con PID 1, como en el contenedor, la ignoraría
   let shutdown;
   let stopRequested = false;
+  let startFailed = false;
   for (const signal of SHUTDOWN_SIGNALS) {
     process.on(signal, () => {
       if (shutdown) {
@@ -70,9 +71,29 @@ async function start() {
     });
   }
 
+  // Un error que nadie capturó deja a la aplicación en un estado desconocido: se registra con
+  // su traza y la aplicación termina con código 1, para que quien administra el proceso lo
+  // reinicie. Se atiende desde antes de conectar: el driver de MongoDB puede lanzar uno fuera
+  // de la promesa de conexión (por ejemplo, con una lista de servidores mal escrita)
+  const onFatal = (error) => {
+    const message = `Error no controlado: ${error?.message ?? error}`;
+    if (startFailed) {
+      // El arranque ya falló y ya se informó por qué: lo que llegue después queda en el registro
+      logger.error({ message, stack: error?.stack });
+      return;
+    }
+    reportFatal(logger, config.nodeEnv, message, error?.stack);
+    process.exitCode = 1;
+    if (shutdown) shutdown('Error no controlado', 1);
+    else stopRequested = true;
+  };
+  process.on('uncaughtException', onFatal);
+  process.on('unhandledRejection', onFatal);
+
   try {
     await connectDB();
   } catch (error) {
+    startFailed = true;
     reportFatal(
       logger,
       config.nodeEnv,
@@ -100,14 +121,6 @@ async function start() {
   });
 
   shutdown = createShutdown({ server, disconnectDB, logger });
-  // Un error que nadie capturó deja a la aplicación en un estado desconocido: se registra con
-  // su traza y se cierra con código 1, para que quien administra el proceso lo reinicie
-  const onFatal = (error) => {
-    reportFatal(logger, config.nodeEnv, `Error no controlado: ${error?.message ?? error}`, error?.stack);
-    shutdown('Error no controlado', 1);
-  };
-  process.on('uncaughtException', onFatal);
-  process.on('unhandledRejection', onFatal);
 }
 
 start().catch(async (error) => {
