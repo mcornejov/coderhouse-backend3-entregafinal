@@ -7,8 +7,8 @@ paths:
       description: |
         Herramienta de validación, **no una funcionalidad del negocio**. Genera un mensaje de log
         por cada nivel (`debug`, `http`, `info`, `warning`, `error` y `fatal`) para comprobar la
-        configuración: cuáles aparecen en la consola del servidor depende del entorno, y al archivo
-        `logs/error.log` llegan solo `error` y `fatal`. No recibe datos ni modifica nada.
+        configuración: en desarrollo aparecen en la consola del servidor y en `logs/combined.log`,
+        y a `logs/error.log` llegan solo `error` y `fatal`. No recibe datos ni modifica nada.
       responses:
         '200':
           description: Los seis mensajes fueron enviados al logger.

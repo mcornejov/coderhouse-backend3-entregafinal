@@ -200,10 +200,7 @@ describe('Logger: /loggerTest y registro de eventos de la API', () => {
 describe('Logger: registro con el servidor real', () => {
   const lineasDe = (texto) => texto.split('\n').filter((linea) => LOG_LINE.test(linea));
   const nivelDe = levelOf;
-  const archivoDeErrores = (servidor) => {
-    const [nombre] = fs.readdirSync(servidor.logsDir).filter((archivo) => /^error-\d{4}-\d{2}-\d{2}\.log$/.test(archivo));
-    return fs.readFileSync(path.join(servidor.logsDir, nombre), 'utf8');
-  };
+  const consola = (servidor) => servidor.stdout() + servidor.stderr();
 
   describe('en desarrollo', () => {
     let servidor;
@@ -221,21 +218,33 @@ describe('Logger: registro con el servidor real', () => {
       expect(lineas.some((linea) => / \[info\] {4}Servidor ShipNow escuchando en el puerto \d+ \(development\)/.test(linea))).to.equal(true);
     });
 
-    it('/loggerTest muestra los seis niveles en la consola y deja solo error y fatal en el archivo', async () => {
+    it('/loggerTest muestra los seis niveles en la consola y en combined.log, y deja solo error y fatal en error.log', async () => {
       const response = await fetch(`${servidor.base}/loggerTest`);
       expect(await waitFor(() => servidor.stdout().includes('GET /loggerTest 200'))).to.equal(true);
-      expect(await waitFor(() => archivoDeErrores(servidor).includes('nivel fatal'))).to.equal(true);
+      expect(await waitFor(() => servidor.combinedLog().includes('GET /loggerTest 200'))).to.equal(true);
+      expect(await waitFor(() => servidor.errorLog().includes('nivel fatal'))).to.equal(true);
 
-      const consola = lineasDe(servidor.stdout() + servidor.stderr()).filter((linea) => linea.includes('Prueba del logger'));
-      const archivo = archivoDeErrores(servidor).trimEnd().split('\n');
+      const deLaPrueba = (texto) => lineasDe(texto).filter((linea) => linea.includes('Prueba del logger'));
+      const errores = servidor.errorLog().trimEnd().split('\n');
 
       expect(response.status).to.equal(200);
-      expect(consola.map(nivelDe)).to.have.members(LOG_LEVELS);
+      expect(deLaPrueba(consola(servidor)).map(nivelDe)).to.have.members(LOG_LEVELS);
       // error y fatal salen por la salida de errores; el resto, por la salida estándar
       expect(lineasDe(servidor.stderr()).map(nivelDe)).to.deep.equal(['error', 'fatal']);
-      expect(archivo.map(nivelDe)).to.deep.equal(['error', 'fatal']);
-      expect(archivo[0]).to.match(/ \[error\] {3}Prueba del logger: mensaje de nivel error$/);
+      expect(deLaPrueba(servidor.combinedLog()).map(nivelDe)).to.deep.equal(LOG_LEVELS);
+      expect(errores.map(nivelDe)).to.deep.equal(['error', 'fatal']);
+      expect(errores[0]).to.match(/ \[error\] {3}Prueba del logger: mensaje de nivel error$/);
       expect(servidor.stdout()).to.match(/ \[http\] {4}GET \/loggerTest 200 \d+ ms/);
+    });
+
+    it('combined.log y error.log son enlaces al archivo del día', function () {
+      // Crear enlaces en Windows exige permisos especiales: allí se consulta el archivo con fecha
+      if (process.platform === 'win32') this.skip();
+
+      for (const nombre of ['combined', 'error']) {
+        const destino = fs.readlinkSync(path.join(servidor.logsDir, `${nombre}.log`));
+        expect(destino).to.match(new RegExp(`^${nombre}-\\d{4}-\\d{2}-\\d{2}\\.log$`));
+      }
     });
   });
 
@@ -248,18 +257,19 @@ describe('Logger: registro con el servidor real', () => {
     });
     after(() => servidor?.stop());
 
-    it('registra desde info: muestra el arranque y las advertencias, pero no las líneas http ni debug', async () => {
+    it('registra desde info en combined.log: el arranque y las advertencias, pero no las líneas http ni debug', async () => {
       const response = await fetch(`${servidor.base}/api/noexiste`);
-      expect(await waitFor(() => servidor.stdout().includes('ROUTE_NOT_FOUND'))).to.equal(true);
+      expect(await waitFor(() => servidor.combinedLog().includes('ROUTE_NOT_FOUND'))).to.equal(true);
 
-      const niveles = lineasDe(servidor.stdout()).map(nivelDe);
+      const niveles = lineasDe(servidor.combinedLog()).map(nivelDe);
 
       expect(response.status).to.equal(404);
       expect(niveles).to.include('info').and.include('warning');
       expect(niveles).to.not.include('http').and.not.include('debug');
-      expect(servidor.stdout()).to.match(/ \[warning\] 404 ROUTE_NOT_FOUND en GET \/api\/noexiste/);
-      // Sin colores: en producción la salida va a un recolector de logs, no a una terminal
-      expect(servidor.stdout()).to.not.include('\u001b[');
+      expect(servidor.combinedLog()).to.match(/ \[info\] {4}Servidor ShipNow escuchando en el puerto \d+ \(production\)/);
+      expect(servidor.combinedLog()).to.match(/ \[warning\] 404 ROUTE_NOT_FOUND en GET \/api\/noexiste/);
+      // Sin colores: un archivo no es una terminal
+      expect(servidor.combinedLog()).to.not.include('\u001b[');
     });
 
     it('los errores no llevan details: el detalle técnico solo se responde en desarrollo', async () => {
@@ -278,15 +288,20 @@ describe('Logger: registro con el servidor real', () => {
     it('/loggerTest no existe: responde el 404 común y no escribe mensajes de prueba', async () => {
       const response = await fetch(`${servidor.base}/loggerTest`);
       const body = await response.json();
-      expect(await waitFor(() => servidor.stdout().includes('GET /loggerTest'))).to.equal(true);
+      expect(await waitFor(() => servidor.combinedLog().includes('GET /loggerTest'))).to.equal(true);
 
       expect(response.status).to.equal(404);
       expect(body).to.have.all.keys('status', 'error', 'message');
       expect(body).to.include({ status: 'error', error: 'ROUTE_NOT_FOUND' });
-      expect(servidor.stdout()).to.match(/ \[warning\] 404 ROUTE_NOT_FOUND en GET \/loggerTest/);
-      expect(servidor.stdout() + servidor.stderr()).to.not.include('Prueba del logger');
-      // Una ruta inexistente es un warning: al archivo de errores no llega nada
-      expect(archivoDeErrores(servidor)).to.equal('');
+      expect(servidor.combinedLog()).to.match(/ \[warning\] 404 ROUTE_NOT_FOUND en GET \/loggerTest/);
+      expect(servidor.combinedLog()).to.not.include('Prueba del logger');
+      // Una ruta inexistente es un warning: a error.log no llega nada
+      expect(servidor.errorLog()).to.equal('');
+    });
+
+    it('no escribe nada en la consola: la consola es solo del entorno de desarrollo', () => {
+      expect(servidor.combinedLog()).to.not.equal('');
+      expect(consola(servidor)).to.equal('');
     });
   });
 
@@ -301,15 +316,17 @@ describe('Logger: registro con el servidor real', () => {
 
     it('la variable reemplaza el nivel del entorno: aparecen también las líneas http', async () => {
       const response = await fetch(`${servidor.base}/health`);
-      expect(await waitFor(() => servidor.stdout().includes('GET /health 200'))).to.equal(true);
+      expect(await waitFor(() => servidor.combinedLog().includes('GET /health 200'))).to.equal(true);
 
       expect(response.status).to.equal(200);
-      expect(servidor.stdout()).to.match(/ \[http\] {4}GET \/health 200 \d+ ms/);
+      expect(servidor.combinedLog()).to.match(/ \[http\] {4}GET \/health 200 \d+ ms/);
+      // El nivel cambia cuánto se registra, no dónde: la consola sigue en silencio
+      expect(consola(servidor)).to.equal('');
     });
   });
 
   describe('si el puerto está ocupado', () => {
-    it('lo registra como fatal, no informa la conexión como perdida y termina con código 1', async function () {
+    it('lo registra como fatal, lo avisa por stderr, no informa la conexión como perdida y termina con código 1', async function () {
       this.timeout(20000);
       // El puerto lo elige el sistema y sigue tomado durante todo el test; si alguien más se
       // conecta, se le corta de inmediato para que el cierre del final no quede esperando
@@ -323,10 +340,13 @@ describe('Logger: registro con el servidor real', () => {
 
       try {
         expect(await servidor.exited).to.equal(1);
-        expect(servidor.stderr()).to.match(/ \[fatal\] {3}No fue posible escuchar en el puerto \d+: listen EADDRINUSE/);
+        expect(servidor.errorLog()).to.match(/ \[fatal\] {3}No fue posible escuchar en el puerto \d+: listen EADDRINUSE/);
+        expect(servidor.errorLog().trimEnd().split('\n').map(nivelDe)).to.deep.equal(['fatal']);
         // La aplicación cerró la conexión a propósito: no es una pérdida de conexión
-        expect(servidor.stdout() + servidor.stderr()).to.not.include('Conexión a MongoDB perdida');
-        expect(archivoDeErrores(servidor).trimEnd().split('\n').map(nivelDe)).to.deep.equal(['fatal']);
+        expect(servidor.combinedLog()).to.not.include('Conexión a MongoDB perdida');
+        // Lo que impide arrancar es lo único que llega a la consola fuera de desarrollo
+        expect(servidor.stderr()).to.match(/^No fue posible escuchar en el puerto \d+: listen EADDRINUSE.*\n$/);
+        expect(servidor.stdout()).to.equal('');
       } finally {
         await servidor.stop();
         await new Promise((resolve) => ocupante.close(resolve));
@@ -335,7 +355,7 @@ describe('Logger: registro con el servidor real', () => {
   });
 
   describe('si MongoDB no responde al arrancar', () => {
-    it('lo registra como fatal en la consola y en el archivo, y termina con código 1', async function () {
+    it('lo registra como fatal en los dos archivos, lo avisa por stderr y termina con código 1', async function () {
       // El driver espera 5 segundos a la base antes de darse por vencido
       this.timeout(20000);
       const servidor = await startServer(
@@ -345,9 +365,26 @@ describe('Logger: registro con el servidor real', () => {
 
       try {
         expect(await servidor.exited).to.equal(1);
-        expect(servidor.stdout()).to.not.include('escuchando');
-        expect(servidor.stderr()).to.match(/ \[fatal\] {3}No fue posible conectar a MongoDB/);
-        expect(archivoDeErrores(servidor)).to.match(/^\S+ \S+ \[fatal\] {3}No fue posible conectar a MongoDB/);
+        expect(servidor.combinedLog()).to.not.include('escuchando');
+        expect(servidor.combinedLog()).to.match(/ \[fatal\] {3}No fue posible conectar a MongoDB/);
+        expect(servidor.errorLog()).to.match(/^\S+ \S+ \[fatal\] {3}No fue posible conectar a MongoDB/);
+        expect(servidor.stderr()).to.match(/^No fue posible conectar a MongoDB/);
+      } finally {
+        await servidor.stop();
+      }
+    });
+
+    it('en desarrollo el aviso sale una sola vez por stderr, con el formato del logger', async function () {
+      this.timeout(20000);
+      const servidor = await startServer(
+        { NODE_ENV: 'development', MONGODB_URI: 'mongodb://127.0.0.1:1/shipnow' },
+        { mustListen: false },
+      );
+
+      try {
+        expect(await servidor.exited).to.equal(1);
+        expect(servidor.stderr().match(/No fue posible conectar a MongoDB/g)).to.have.length(1);
+        expect(servidor.stderr()).to.match(/^\S+ \S+ \[fatal\] {3}No fue posible conectar a MongoDB/);
       } finally {
         await servidor.stop();
       }

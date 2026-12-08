@@ -164,13 +164,14 @@ describe('Configuración de entorno', () => {
       });
 
       expect(resultado.status).to.equal(1);
-      expect(resultado.stderr).to.match(/\[fatal\] +Configuración de entorno inválida/);
+      // Sin configuración no hay logger de la aplicación: el motivo se escribe tal cual en stderr
+      expect(resultado.stderr).to.match(/^Configuración de entorno inválida/);
       expect(resultado.stderr).to.include('Falta MONGODB_URI');
       expect(resultado.stdout).to.not.include('escuchando');
       // Solo el mensaje: sin la traza de Node alrededor
       expect(resultado.stderr).to.not.match(/^\s+at /m);
 
-      // La falla queda además en el archivo de errores, aunque el proceso termine de inmediato
+      // La falla queda además en error.log, aunque el proceso termine de inmediato
       const [archivo] = fs.readdirSync(path.join(carpeta, 'logs')).filter((nombre) => /^error-.*\.log$/.test(nombre));
       const contenido = fs.readFileSync(path.join(carpeta, 'logs', archivo), 'utf8');
       expect(contenido).to.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[fatal\] +Configuración de entorno inválida/);

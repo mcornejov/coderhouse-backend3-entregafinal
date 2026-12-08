@@ -2,7 +2,7 @@ import { logger as appLogger } from '../utils/logger.js';
 import { sendMessage } from '../utils/responses.js';
 import { LOG_LEVEL } from '../constants/index.js';
 
-// Del más detallado al más grave, el orden en que conviene leerlos en la consola
+// Del más detallado al más grave, el orden en que conviene leerlos
 const LEVELS = Object.freeze([
   LOG_LEVEL.DEBUG,
   LOG_LEVEL.HTTP,
@@ -14,8 +14,8 @@ const LEVELS = Object.freeze([
 
 /**
  * Herramienta interna para validar la configuración del logger: no es una funcionalidad del
- * negocio y por eso no tiene service ni repository. Emite un mensaje por cada nivel; cuáles se
- * ven en la consola depende del entorno, y al archivo de errores llegan solo error y fatal.
+ * negocio y por eso no tiene service ni repository. Emite un mensaje por cada nivel: se ven en
+ * la consola (solo en desarrollo) y en logs/combined.log; a logs/error.log llegan solo error y fatal.
  */
 export class LoggerController {
   #logger;

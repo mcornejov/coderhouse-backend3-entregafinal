@@ -27,6 +27,23 @@ export function getFreePort() {
   });
 }
 
+/**
+ * Lee un archivo de log del servidor de prueba, por ejemplo `combined` o `error`. Junta los
+ * archivos con fecha (`combined-2026-08-01.log`) en vez de seguir el enlace `combined.log`, que
+ * en Windows puede no crearse.
+ * @returns {string} el contenido, o un texto vacío si el archivo todavía no existe
+ */
+export function readLogFile(logsDir, nombre) {
+  if (!fs.existsSync(logsDir)) return '';
+  const patron = new RegExp(`^${nombre}-\\d{4}-\\d{2}-\\d{2}\\.log$`);
+  return fs
+    .readdirSync(logsDir)
+    .filter((archivo) => patron.test(archivo))
+    .sort()
+    .map((archivo) => fs.readFileSync(path.join(logsDir, archivo), 'utf8'))
+    .join('');
+}
+
 const SERVER_PATH = fileURLToPath(new URL('../../src/server.js', import.meta.url));
 const START_ATTEMPTS = 3;
 const STOP_TIMEOUT_MS = 3000;
@@ -39,11 +56,14 @@ const STOP_TIMEOUT_MS = 3000;
  * @param {{ mustListen?: boolean, nodeArgs?: string[], startedWhen?: string }} [opciones] con
  *   `mustListen: false` el test espera que el arranque falle; si no, un servidor que no llega a
  *   escuchar es un error. `nodeArgs`: opciones de Node que van antes del archivo (por ejemplo,
- *   `--import`). `startedWhen`: texto de la salida que da por iniciado el proceso (por defecto,
+ *   `--import`). `startedWhen`: texto del registro que da por iniciado el proceso (por defecto,
  *   el aviso de que está escuchando)
  * @returns {Promise<{ base: string, port: number, logsDir: string, stdout: () => string,
- *   stderr: () => string, exited: Promise<number|null>, signal: (nombre: string) => boolean,
- *   stop: () => Promise<void> }>} se resuelve cuando el servidor escucha o cuando el proceso termina
+ *   stderr: () => string, combinedLog: () => string, errorLog: () => string,
+ *   exited: Promise<number|null>, signal: (nombre: string) => boolean,
+ *   stop: () => Promise<void> }>} se resuelve cuando el servidor escucha o cuando el proceso
+ *   termina. `combinedLog` y `errorLog` leen los archivos de log: fuera de desarrollo la
+ *   aplicación no escribe su registro en la consola
  */
 export async function startServer(env = {}, { mustListen = true, nodeArgs = [], startedWhen = 'escuchando' } = {}) {
   let cwd;
@@ -69,9 +89,11 @@ export async function startServer(env = {}, { mustListen = true, nodeArgs = [], 
     proceso.stderr.on('data', (chunk) => { stderr += chunk; });
     exited = new Promise((resolve) => proceso.once('exit', resolve));
 
+    // El aviso se busca en el archivo de actividad: lo escribe en todos los entornos que registran
+    const logsDir = path.join(cwd, 'logs');
     escuchando = await Promise.race([
       exited.then(() => false),
-      waitFor(() => stdout.includes(startedWhen), 15000),
+      waitFor(() => readLogFile(logsDir, 'combined').includes(startedWhen), 15000),
     ]);
 
     // Entre pedir un puerto libre y abrirlo, otro proceso pudo tomarlo: se intenta con otro.
@@ -102,6 +124,8 @@ export async function startServer(env = {}, { mustListen = true, nodeArgs = [], 
     logsDir: path.join(cwd, 'logs'),
     stdout: () => stdout,
     stderr: () => stderr,
+    combinedLog: () => readLogFile(path.join(cwd, 'logs'), 'combined'),
+    errorLog: () => readLogFile(path.join(cwd, 'logs'), 'error'),
     exited,
     signal: (nombre) => proceso.kill(nombre),
     stop,

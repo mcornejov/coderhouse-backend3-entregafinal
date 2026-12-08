@@ -47,7 +47,7 @@ app.get('/', (req, res) => {
 app.use('/health', healthRouter);
 
 // Herramientas internas: los datos de prueba (crean documentos a pedido) y la prueba del logger
-// (escribe errores ficticios en el archivo de errores). En producción no se montan, de modo que
+// (escribe errores ficticios en logs/error.log). En producción no se montan, de modo que
 // responden el 404 común, y la documentación tampoco las muestra
 const devToolsEnabled = config.nodeEnv !== ENVIRONMENTS.PRODUCTION;
 

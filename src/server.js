@@ -1,7 +1,9 @@
+import { ENVIRONMENTS } from './constants/index.js';
+
 // Punto de entrada: carga la configuración, conecta la base de datos y abre el puerto.
 // Si algo de eso falla, la aplicación no puede funcionar: se registra como `fatal` y el proceso
-// termina con código 1. No se usa process.exit(): así el registro alcanza a escribirse en el
-// archivo de errores antes de que el proceso termine.
+// termina con código 1. No se usa process.exit(): así el registro alcanza a escribirse en los
+// archivos de log antes de que el proceso termine.
 // Con el servidor en marcha, SIGTERM (`docker stop`) y SIGINT (Ctrl+C) inician un cierre ordenado.
 
 const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'];
@@ -10,6 +12,24 @@ const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'];
 async function createFallbackLogger() {
   const { createLogger } = await import('./config/logger.config.js');
   return createLogger();
+}
+
+/**
+ * Registra por qué la aplicación no puede seguir en marcha. El logger escribe en la consola solo
+ * en desarrollo; en los demás entornos el motivo se escribe además en stderr, para que quien
+ * inició el proceso (una terminal, `docker compose up`) vea por qué terminó sin abrir los archivos.
+ * Es lo único que la aplicación escribe en la consola fuera de desarrollo.
+ *
+ * @param {object} logger
+ * @param {string} [environment] entorno de la aplicación; desconocido si la configuración no cargó
+ * @param {string} message
+ * @param {string} [stack]
+ */
+function reportFatal(logger, environment, message, stack) {
+  logger.fatal(stack ? { message, stack } : message);
+  if (environment !== ENVIRONMENTS.DEVELOPMENT) {
+    process.stderr.write(stack ? `${message}\n${stack}\n` : `${message}\n`);
+  }
 }
 
 async function start() {
@@ -29,7 +49,7 @@ async function start() {
     ({ createShutdown } = await import('./utils/shutdown.js'));
   } catch (error) {
     if (error?.name !== 'ConfigError') throw error;
-    (await createFallbackLogger()).fatal(error.message);
+    reportFatal(await createFallbackLogger(), undefined, error.message);
     process.exitCode = 1;
     return;
   }
@@ -53,7 +73,9 @@ async function start() {
   try {
     await connectDB();
   } catch (error) {
-    logger.fatal(
+    reportFatal(
+      logger,
+      config.nodeEnv,
       `No fue posible conectar a MongoDB: ${error.message}. Revisa que MONGODB_URI apunte a una base de datos accesible`,
     );
     await disconnectDB();
@@ -69,7 +91,7 @@ async function start() {
   // Express 5 llama a este callback también cuando listen falla (por ejemplo, puerto ocupado)
   const server = app.listen(config.port, async (error) => {
     if (error) {
-      logger.fatal(`No fue posible escuchar en el puerto ${config.port}: ${error.message}`);
+      reportFatal(logger, config.nodeEnv, `No fue posible escuchar en el puerto ${config.port}: ${error.message}`);
       await disconnectDB();
       process.exitCode = 1;
       return;
@@ -81,7 +103,7 @@ async function start() {
   // Un error que nadie capturó deja a la aplicación en un estado desconocido: se registra con
   // su traza y se cierra con código 1, para que quien administra el proceso lo reinicie
   const onFatal = (error) => {
-    logger.fatal({ message: `Error no controlado: ${error?.message ?? error}`, stack: error?.stack });
+    reportFatal(logger, config.nodeEnv, `Error no controlado: ${error?.message ?? error}`, error?.stack);
     shutdown('Error no controlado', 1);
   };
   process.on('uncaughtException', onFatal);
@@ -90,7 +112,11 @@ async function start() {
 
 start().catch(async (error) => {
   // Cualquier otra falla de arranque (por ejemplo, un módulo que no carga) también queda registrada
-  const logger = await createFallbackLogger();
-  logger.fatal({ message: `No fue posible iniciar la aplicación: ${error?.message}`, stack: error?.stack });
+  reportFatal(
+    await createFallbackLogger(),
+    undefined,
+    `No fue posible iniciar la aplicación: ${error?.message}`,
+    error?.stack,
+  );
   process.exitCode = 1;
 });

@@ -11,16 +11,32 @@ const { combine, timestamp, printf, colorize } = winston.format;
 /** Carpeta de los archivos de log, relativa al directorio desde el que se inicia la aplicación. */
 const LOG_DIRECTORY = 'logs';
 
-/** Archivo de errores: uno por día, con un enlace `error.log` que apunta siempre al del día. */
-const ERROR_FILE = Object.freeze({
-  NAME_PATTERN: 'error-%DATE%.log',
+/**
+ * Archivos de log. Cada uno rota por día (`combined-2026-08-01.log`) y tiene un enlace con nombre
+ * fijo (`combined.log`, `error.log`) que apunta siempre al archivo del día.
+ */
+const LOG_FILES = Object.freeze({
+  // Actividad general: todo lo que el nivel del entorno deja pasar, errores incluidos
+  COMBINED: Object.freeze({
+    NAME_PATTERN: 'combined-%DATE%.log',
+    CURRENT_NAME: 'combined.log',
+    // Índice que usa la librería para saber qué archivos existen y cuáles debe eliminar
+    AUDIT_NAME: '.combined-audit.json',
+  }),
+  // Solo error y fatal: lo que hay que revisar primero cuando algo falla
+  ERROR: Object.freeze({
+    NAME_PATTERN: 'error-%DATE%.log',
+    CURRENT_NAME: 'error.log',
+    AUDIT_NAME: '.error-audit.json',
+    LEVEL: LOG_LEVEL.ERROR,
+  }),
+});
+
+const FILE_ROTATION = Object.freeze({
   DATE_PATTERN: 'YYYY-MM-DD',
-  CURRENT_NAME: 'error.log',
-  // Rotación: se eliminan los archivos de más de 14 días y ninguno supera los 10 MB
+  // Se eliminan los archivos de más de 14 días y ninguno supera los 10 MB
   MAX_AGE: '14d',
   MAX_SIZE: '10m',
-  // Índice que usa la librería para saber qué archivos existen y cuáles debe eliminar
-  AUDIT_NAME: '.error-audit.json',
   // El mismo salto de línea en todos los sistemas operativos
   END_OF_LINE: '\n',
 });
@@ -51,14 +67,13 @@ const lineFormat = combine(
   }),
 );
 
-/** Consola: muestra todo lo que el nivel del entorno deja pasar; error y fatal salen por stderr. */
-function createConsoleTransport(environment) {
-  // Los colores ayudan a leer la terminal en desarrollo. No se usan en producción ni cuando
-  // alguna de las dos salidas se redirige a un archivo o a otro programa: ahí ensucian el texto.
-  const useColors =
-    environment === ENVIRONMENTS.DEVELOPMENT &&
-    process.stdout.isTTY === true &&
-    process.stderr.isTTY === true;
+/**
+ * Consola: muestra todo lo que el nivel deja pasar; error y fatal salen por stderr.
+ * @param {{ colors: boolean }} options los colores ayudan a leer la terminal, pero ensucian el
+ *   texto cuando alguna de las dos salidas se redirige a un archivo o a otro programa
+ */
+function createConsoleTransport({ colors }) {
+  const useColors = colors && process.stdout.isTTY === true && process.stderr.isTTY === true;
 
   return new winston.transports.Console({
     stderrLevels: [LOG_LEVEL.FATAL, LOG_LEVEL.ERROR],
@@ -66,41 +81,43 @@ function createConsoleTransport(environment) {
   });
 }
 
-/** Archivo: guarda solo error y fatal, en un archivo por día que rota solo. */
-function createErrorFileTransport(directory) {
+/** Archivo que rota por día. Sin `LEVEL` propio, guarda todo lo que el logger deja pasar. */
+function createFileTransport(directory, file) {
   return new DailyRotateFile({
-    level: LOG_LEVEL.ERROR,
+    level: file.LEVEL,
     dirname: directory,
-    filename: ERROR_FILE.NAME_PATTERN,
-    datePattern: ERROR_FILE.DATE_PATTERN,
-    maxFiles: ERROR_FILE.MAX_AGE,
-    maxSize: ERROR_FILE.MAX_SIZE,
+    filename: file.NAME_PATTERN,
+    datePattern: FILE_ROTATION.DATE_PATTERN,
+    maxFiles: FILE_ROTATION.MAX_AGE,
+    maxSize: FILE_ROTATION.MAX_SIZE,
     createSymlink: true,
-    symlinkName: ERROR_FILE.CURRENT_NAME,
-    auditFile: path.join(directory, ERROR_FILE.AUDIT_NAME),
-    eol: ERROR_FILE.END_OF_LINE,
+    symlinkName: file.CURRENT_NAME,
+    auditFile: path.join(directory, file.AUDIT_NAME),
+    eol: FILE_ROTATION.END_OF_LINE,
   });
 }
 
 /**
- * Agrega al logger el archivo de errores. El registro no debe detener la aplicación: si el
+ * Agrega al logger uno de los archivos de log. El registro no debe detener la aplicación: si el
  * archivo no se puede crear o deja de estar disponible (carpeta sin permisos, disco lleno,
- * carpeta borrada), se avisa una vez y se sigue registrando solo en la consola.
+ * carpeta borrada), se avisa una vez y se sigue registrando en las demás salidas. Si no queda
+ * ninguna, el logger recurre a la consola en cualquier entorno: es preferible a quedar mudo.
  */
-function addErrorFile(logger, directory) {
-  let errorFile;
+function addFile(logger, directory, file) {
+  let transport;
   let discarded = false;
   const continueWithoutFile = (error) => {
     if (discarded) return;
     discarded = true;
-    if (errorFile) logger.remove(errorFile);
+    if (transport) logger.remove(transport);
+    if (logger.transports.length === 0) logger.add(createConsoleTransport({ colors: false }));
     logger.warning(
-      `El archivo de errores no está disponible; se registra solo en la consola: ${error.message}`,
+      `El archivo de log ${file.CURRENT_NAME} no está disponible; el registro sigue en las demás salidas: ${error.message}`,
     );
   };
 
   try {
-    errorFile = createErrorFileTransport(directory);
+    transport = createFileTransport(directory, file);
   } catch (error) {
     continueWithoutFile(error);
     return;
@@ -108,13 +125,15 @@ function addErrorFile(logger, directory) {
 
   // La librería no reenvía al logger las fallas de escritura de su archivo: sin estos avisos,
   // una carpeta sin permisos terminaría el proceso con un error no controlado.
-  errorFile.logStream?.on('error', continueWithoutFile);
-  logger.on('error', continueWithoutFile);
+  transport.logStream?.on('error', continueWithoutFile);
+  logger.on('error', (error, origen) => {
+    if (origen === transport) continueWithoutFile(error);
+  });
 
   // Al cambiar de archivo la librería puede fallar dentro de la propia escritura: se atrapa
   // aquí para que quien llamó a logger.error() no reciba una excepción.
-  const write = errorFile.log.bind(errorFile);
-  errorFile.log = (info, callback) => {
+  const write = transport.log.bind(transport);
+  transport.log = (info, callback) => {
     try {
       write(info, callback);
     } catch (error) {
@@ -123,39 +142,48 @@ function addErrorFile(logger, directory) {
     }
   };
 
-  logger.add(errorFile);
+  logger.add(transport);
 }
 
 /**
  * Crea un logger con los niveles de la aplicación.
  *
- * | Entorno     | Nivel mínimo* | Consola           | Archivo de errores |
- * |-------------|---------------|-------------------|--------------------|
- * | development | debug         | sí, con colores** | sí                 |
- * | production  | info          | sí, sin colores   | sí                 |
- * | test        | fatal         | sí, sin colores   | no                 |
+ * | Entorno     | Nivel mínimo* | Consola        | combined.log | error.log       |
+ * |-------------|---------------|----------------|--------------|-----------------|
+ * | development | debug         | sí, con color**| sí           | sí (error/fatal)|
+ * | production  | info          | no             | sí           | sí (error/fatal)|
+ * | test        | no registra   | no             | no           | no              |
  *
  * (*) Salvo que se indique otro con `level` (variable LOG_LEVEL).
  * (**) Solo cuando la salida es una terminal.
  *
+ * La consola es una herramienta del desarrollo: en producción la actividad queda en los archivos.
  * Para adjuntar la traza de un error se usa la forma de objeto: `logger.error({ message, stack })`.
  *
  * @param {{ environment?: string, level?: string, directory?: string }} [options]
  *   `environment`: valor de NODE_ENV; si falta o no se reconoce, se comporta como producción.
  *   `level`: nivel mínimo que se registra; por defecto, el del entorno.
- *   `directory`: carpeta donde se guarda el archivo de errores; por defecto, `logs/`.
+ *   `directory`: carpeta donde se guardan los archivos; por defecto, `logs/`.
  * @returns {import('winston').Logger}
  */
 export function createLogger({ environment, level, directory = LOG_DIRECTORY } = {}) {
+  const isDevelopment = environment === ENVIRONMENTS.DEVELOPMENT;
+  const isTest = environment === ENVIRONMENTS.TEST;
+
   const logger = winston.createLogger({
     levels: LOG_LEVEL_PRIORITY,
     level: level ?? DEFAULT_LOG_LEVEL[environment] ?? LOG_LEVEL.INFO,
     format: lineFormat,
-    transports: [createConsoleTransport(environment)],
+    // Las pruebas no registran nada: ni ensucian la salida de la suite ni escriben en logs/
+    silent: isTest,
+    // Consola solo en desarrollo
+    transports: isDevelopment ? [createConsoleTransport({ colors: true })] : [],
   });
 
-  // Las pruebas no escriben en disco: la carpeta logs/ del proyecto queda intacta
-  if (environment !== ENVIRONMENTS.TEST) addErrorFile(logger, directory);
+  if (!isTest) {
+    addFile(logger, directory, LOG_FILES.COMBINED);
+    addFile(logger, directory, LOG_FILES.ERROR);
+  }
 
   return logger;
 }

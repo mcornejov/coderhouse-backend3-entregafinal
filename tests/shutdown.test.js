@@ -22,11 +22,13 @@ describePosix('Cierre ordenado con el servidor real', function () {
         servidor.signal(signal);
 
         expect(await servidor.exited).to.equal(0);
-        expect(servidor.stdout()).to.match(new RegExp(` \\[info\\] {4}Señal ${signal} recibida: cerrando el servidor`));
-        expect(servidor.stdout()).to.match(/ \[info\] {4}Servidor cerrado\n$/);
+        expect(servidor.combinedLog()).to.match(new RegExp(` \\[info\\] {4}Señal ${signal} recibida: cerrando el servidor`));
+        expect(servidor.combinedLog()).to.match(/ \[info\] {4}Servidor cerrado\n$/);
         // El cierre es deliberado: no se informa como una pérdida de conexión ni deja errores
-        expect(servidor.stdout() + servidor.stderr()).to.not.include('Conexión a MongoDB perdida');
-        expect(servidor.stderr()).to.equal('');
+        expect(servidor.combinedLog()).to.not.include('Conexión a MongoDB perdida');
+        expect(servidor.errorLog()).to.equal('');
+        // En producción el registro va a los archivos: la consola queda en silencio
+        expect(servidor.stdout() + servidor.stderr()).to.equal('');
         await fetch(`${servidor.base}/health`).then(
           () => expect.fail('el servidor siguió respondiendo después del cierre'),
           (error) => expect(error).to.be.an.instanceOf(TypeError),
@@ -87,6 +89,7 @@ describePosix('Cierre ordenado con el servidor real', function () {
 
       expect(await servidor.exited).to.equal(0);
       expect(Date.now() - inicio).to.be.below(3000);
+      expect(servidor.errorLog()).to.equal('');
       expect(servidor.stderr()).to.equal('');
     } finally {
       socket.destroy();
@@ -119,9 +122,12 @@ describePosix('Cierre ordenado con el servidor real', function () {
       servidor.signal('SIGUSR2');
 
       expect(await servidor.exited).to.equal(1);
-      expect(servidor.stderr()).to.match(/ \[fatal\] {3}Error no controlado: falla de prueba no controlada\nError: falla de prueba no controlada\n {4}at /);
-      expect(servidor.stdout()).to.match(/ \[info\] {4}Error no controlado: cerrando el servidor/);
-      expect(servidor.stdout()).to.match(/ \[info\] {4}Servidor cerrado\n$/);
+      expect(servidor.errorLog()).to.match(/ \[fatal\] {3}Error no controlado: falla de prueba no controlada\nError: falla de prueba no controlada\n {4}at /);
+      expect(servidor.combinedLog()).to.match(/ \[info\] {4}Error no controlado: cerrando el servidor/);
+      expect(servidor.combinedLog()).to.match(/ \[info\] {4}Servidor cerrado\n$/);
+      // Lo que tumba al proceso se avisa además por stderr, aunque no sea desarrollo
+      expect(servidor.stderr()).to.match(/^Error no controlado: falla de prueba no controlada\nError: falla de prueba no controlada\n {4}at /);
+      expect(servidor.stdout()).to.equal('');
     } finally {
       await servidor.stop();
     }

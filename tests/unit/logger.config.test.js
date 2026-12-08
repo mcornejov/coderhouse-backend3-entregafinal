@@ -10,10 +10,12 @@ import { ENVIRONMENTS, LOG_LEVEL, LOG_LEVEL_PRIORITY } from '../../src/constants
 import { levelOf, LOG_LEVELS, LOG_LINE } from '../helpers/logs.js';
 import { waitFor } from '../helpers/server.js';
 
+const esConsola = (transporte) => transporte instanceof winston.transports.Console;
+
 /** Los loggers de prueba no escriben en la consola: no deben ensuciar la salida de la suite. */
 function silenciarConsola(logger) {
   for (const transporte of logger.transports) {
-    if (transporte instanceof winston.transports.Console) transporte.silent = true;
+    if (esConsola(transporte)) transporte.silent = true;
   }
   return logger;
 }
@@ -50,7 +52,7 @@ describe('Logger (Winston)', () => {
     const dos = (numero) => String(numero).padStart(2, '0');
     return `${fecha.getFullYear()}-${dos(fecha.getMonth() + 1)}-${dos(fecha.getDate())}`;
   };
-  const archivoDelDia = () => path.join(carpeta, `error-${hoy()}.log`);
+  const archivoDelDia = (nombre = 'error') => path.join(carpeta, `${nombre}-${hoy()}.log`);
 
   beforeEach(() => {
     carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'shipnow-logs-'));
@@ -160,8 +162,47 @@ describe('Logger (Winston)', () => {
     });
   });
 
-  describe('archivo de errores', () => {
-    it('guarda solo error y fatal, en un archivo con la fecha del día', async () => {
+  describe('consola', () => {
+    it('solo existe en desarrollo', () => {
+      expect(crear(ENVIRONMENTS.DEVELOPMENT).transports.filter(esConsola)).to.have.length(1);
+      for (const environment of [ENVIRONMENTS.PRODUCTION, ENVIRONMENTS.TEST, undefined, 'staging']) {
+        expect(crear(environment).transports.filter(esConsola), String(environment)).to.be.empty;
+      }
+    });
+
+    it('LOG_LEVEL cambia cuánto se registra, no dónde: en producción sigue sin consola', () => {
+      const logger = crear(ENVIRONMENTS.PRODUCTION, carpeta, LOG_LEVEL.DEBUG);
+      expect(logger.transports.filter(esConsola)).to.be.empty;
+    });
+  });
+
+  describe('archivos de log', () => {
+    it('combined.log guarda toda la actividad que el nivel deja pasar', async () => {
+      const logger = crear(ENVIRONMENTS.DEVELOPMENT);
+
+      registrarTodos(logger);
+      await waitFor(() => leer(archivoDelDia('combined')).includes('mensaje fatal'));
+      const lineas = leer(archivoDelDia('combined')).trimEnd().split('\n');
+
+      expect(lineas.map(levelOf)).to.deep.equal(LOG_LEVELS);
+      for (const linea of lineas) expect(linea).to.match(LOG_LINE);
+    });
+
+    it('en producción combined.log comienza en info', async () => {
+      const logger = crear(ENVIRONMENTS.PRODUCTION);
+
+      registrarTodos(logger);
+      await waitFor(() => leer(archivoDelDia('combined')).includes('mensaje fatal'));
+
+      expect(leer(archivoDelDia('combined')).trimEnd().split('\n').map(levelOf)).to.deep.equal([
+        'info',
+        'warning',
+        'error',
+        'fatal',
+      ]);
+    });
+
+    it('error.log guarda solo error y fatal, en un archivo con la fecha del día', async () => {
       const logger = crear(ENVIRONMENTS.DEVELOPMENT);
 
       registrarTodos(logger);
@@ -172,7 +213,7 @@ describe('Logger (Winston)', () => {
       for (const linea of lineas) expect(linea).to.match(LOG_LINE);
     });
 
-    it('en producción también se guardan, aunque la consola comience en info', async () => {
+    it('en producción error.log también recibe error y fatal', async () => {
       const logger = crear(ENVIRONMENTS.PRODUCTION);
 
       registrarTodos(logger);
@@ -181,65 +222,113 @@ describe('Logger (Winston)', () => {
       expect(leer(archivoDelDia()).trimEnd().split('\n').map(levelOf)).to.deep.equal(['error', 'fatal']);
     });
 
-    it('error.log apunta al archivo del día', async function () {
+    it('la traza de un error queda en los dos archivos', async () => {
+      const logger = crear(ENVIRONMENTS.PRODUCTION);
+
+      logger.error({ message: 'Falla inesperada', stack: 'Error: boom\n    at prueba.js:1:1' });
+      await waitFor(() => leer(archivoDelDia()).includes('prueba.js') && leer(archivoDelDia('combined')).includes('prueba.js'));
+
+      for (const nombre of ['combined', 'error']) {
+        expect(leer(archivoDelDia(nombre)), nombre).to.match(/ \[error\] {3}Falla inesperada\nError: boom\n {4}at prueba\.js:1:1\n$/);
+      }
+    });
+
+    it('combined.log y error.log apuntan al archivo del día', async function () {
       // Crear enlaces en Windows exige permisos especiales: allí se consulta el archivo con fecha
       if (process.platform === 'win32') this.skip();
       const logger = crear(ENVIRONMENTS.DEVELOPMENT);
-      const enlace = path.join(carpeta, 'error.log');
 
       logger.error('visible desde el enlace');
-      await waitFor(() => leer(enlace).includes('visible desde el enlace'));
+      for (const nombre of ['combined', 'error']) {
+        const enlace = path.join(carpeta, `${nombre}.log`);
+        await waitFor(() => leer(enlace).includes('visible desde el enlace'));
 
-      expect(fs.readlinkSync(enlace)).to.equal(`error-${hoy()}.log`);
-      expect(leer(enlace)).to.include('[error]   visible desde el enlace');
+        expect(fs.readlinkSync(enlace), nombre).to.equal(`${nombre}-${hoy()}.log`);
+        expect(leer(enlace), nombre).to.include('[error]   visible desde el enlace');
+      }
     });
 
-    it('si la carpeta de logs no se puede usar, avisa una vez y sigue registrando en las demás salidas', async () => {
+    it('si la carpeta de logs no se puede usar, avisa una vez por archivo y sigue registrando en las demás salidas', async () => {
       const ocupado = path.join(carpeta, 'ocupado');
       fs.writeFileSync(ocupado, 'esto es un archivo, no una carpeta');
       const logger = crear(ENVIRONMENTS.PRODUCTION, ocupado);
       const lineas = capturar(logger);
-      const avisos = () => lineas.filter((linea) => linea.includes('El archivo de errores no está disponible'));
+      const avisos = () => lineas.filter((linea) => /El archivo de log \S+ no está disponible/.test(linea));
 
       logger.error('primer error');
-      await waitFor(() => avisos().length > 0);
+      await waitFor(() => avisos().length === 2);
       logger.error('segundo error');
 
+      expect(avisos().map((linea) => linea.match(/(\S+\.log) no está/)[1])).to.have.members(['combined.log', 'error.log']);
+      expect(avisos().map(levelOf)).to.deep.equal(['warning', 'warning']);
       expect(lineas.filter((linea) => levelOf(linea) === 'error')).to.have.length(2);
-      expect(avisos()).to.have.length(1);
-      expect(levelOf(avisos()[0])).to.equal('warning');
     });
 
-    it('si el archivo falla dentro de una escritura, quien registra no recibe una excepción', () => {
+    it('si no queda ningún archivo, recurre a la consola en cualquier entorno para no quedar mudo', async () => {
+      const ocupado = path.join(carpeta, 'ocupado');
+      fs.writeFileSync(ocupado, 'esto es un archivo, no una carpeta');
+      // Se intercepta la salida estándar mientras dura la prueba: lo que escriba el logger no
+      // llega a la terminal de la suite
+      const escrito = [];
+      const original = process.stdout.write;
+      process.stdout.write = (chunk) => {
+        escrito.push(String(chunk));
+        return true;
+      };
+
+      try {
+        const logger = createLogger({ environment: ENVIRONMENTS.PRODUCTION, directory: ocupado });
+        creados.push(logger);
+        expect(logger.transports.filter(esConsola)).to.be.empty;
+
+        logger.info('antes de saber que los archivos fallan');
+        await waitFor(() => logger.transports.some(esConsola));
+        logger.info('después de perder los archivos');
+
+        expect(logger.transports).to.have.length(1);
+        expect(logger.transports.filter(esConsola)).to.have.length(1);
+        expect(escrito.join('')).to.match(/ \[warning\] El archivo de log \S+ no está disponible/);
+        expect(escrito.join('')).to.match(/ \[info\] {4}después de perder los archivos\n/);
+      } finally {
+        process.stdout.write = original;
+      }
+    });
+
+    it('si un archivo falla dentro de una escritura, quien registra no recibe una excepción y el otro archivo sigue', async () => {
       const logger = crear(ENVIRONMENTS.PRODUCTION);
       const lineas = capturar(logger);
-      const archivo = logger.transports.find((transporte) => transporte.logStream);
-      archivo.logStream.write = () => {
+      const deErrores = logger.transports.find((transporte) => transporte.level === LOG_LEVEL.ERROR);
+      deErrores.logStream.write = () => {
         throw new Error('EACCES: sin permiso para crear el archivo del día');
       };
 
       expect(() => logger.error('error durante la rotación')).to.not.throw();
       logger.info('la aplicación sigue');
+      await waitFor(() => leer(archivoDelDia('combined')).includes('la aplicación sigue'));
 
-      expect(lineas.some((linea) => linea.includes('El archivo de errores no está disponible'))).to.equal(true);
+      expect(lineas.some((linea) => linea.includes('El archivo de log error.log no está disponible'))).to.equal(true);
       expect(lineas.at(-1)).to.match(/ \[info\] {4}la aplicación sigue$/);
+      expect(leer(archivoDelDia('combined'))).to.include('error durante la rotación').and.include('la aplicación sigue');
+      expect(logger.transports.filter(esConsola)).to.be.empty;
     });
   });
 
   describe('entorno de pruebas', () => {
-    it('solo muestra lo fatal y no crea archivos', () => {
+    it('no registra nada: sin consola y sin archivos', () => {
       const directorio = path.join(carpeta, 'no-debe-crearse');
       const logger = crear(ENVIRONMENTS.TEST, directorio);
       const lineas = capturar(logger);
 
       registrarTodos(logger);
 
-      expect(lineas.map(levelOf)).to.deep.equal(['fatal']);
+      expect(lineas).to.be.empty;
+      expect(logger.silent).to.equal(true);
       expect(fs.existsSync(directorio)).to.equal(false);
     });
 
     it('el logger de la aplicación usa esa configuración durante la suite', () => {
-      expect(appLogger.level).to.equal('fatal');
+      expect(appLogger.silent).to.equal(true);
+      expect(appLogger.transports).to.be.empty;
       for (const nivel of LOG_LEVELS) expect(appLogger[nivel], nivel).to.be.a('function');
     });
   });
