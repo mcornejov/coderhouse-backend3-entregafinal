@@ -1,0 +1,86 @@
+{
+  "name": "coderhouse-backend3-preentrega8",
+  "version": "0.8.0",
+  "description": "ShipNow API (Backend III, pre-entrega 8): API de logística con Express y MongoDB en capas, lista para producción: listados paginados, configuración por entorno, health check, cierre ordenado, Dockerfile y .dockerignore, además de carga de archivos, tests funcionales, documentación Swagger/OpenAPI, logging y manejo centralizado de errores.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "mocha \"tests/**/*.test.js\"",
+    "test:api": "mocha \"tests/*.test.js\"",
+    "test:unit": "mocha \"tests/unit/*.test.js\"",
+    "coverage": "c8 mocha \"tests/**/*.test.js\""
+  },
+  "c8": {
+    "include": [
+      "src/**"
+    ],
+    "reporter": [
+      "text"
+    ]
+  },
+  "keywords": [
+    "nodejs",
+    "express",
+    "mongodb",
+    "mongoose",
+    "esm",
+    "arquitectura-en-capas",
+    "repository",
+    "dotenv",
+    "logistica",
+    "mocking",
+    "faker",
+    "manejo-de-errores",
+    "logging",
+    "winston",
+    "swagger",
+    "openapi",
+    "testing",
+    "mocha",
+    "chai",
+    "supertest",
+    "multer",
+    "carga-de-archivos",
+    "paginacion",
+    "health-check",
+    "helmet",
+    "cors",
+    "docker",
+    "dockerfile",
+    "backend"
+  ],
+  "author": "mcornejov",
+  "license": "ISC",
+  "packageManager": "pnpm@11.0.9",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scarfSettings": {
+    "enabled": false
+  },
+  "dependencies": {
+    "@faker-js/faker": "^10.6.0",
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "mongoose": "^9.13.1",
+    "multer": "^2.5.0",
+    "swagger-jsdoc": "^6.3.0",
+    "swagger-ui-express": "^5.0.1",
+    "winston": "^3.19.0",
+    "winston-daily-rotate-file": "^5.0.0"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "^13.1.0",
+    "ajv": "^8.20.0",
+    "c8": "^12.0.0",
+    "chai": "^6.3.0",
+    "mocha": "^12.0.3",
+    "mongodb-memory-server": "^11.4.0",
+    "supertest": "^7.3.2"
+  }
+}

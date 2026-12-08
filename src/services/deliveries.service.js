@@ -1,0 +1,170 @@
+import { deliveriesRepository } from '../repositories/deliveries.repository.js';
+import { ordersRepository } from '../repositories/orders.repository.js';
+import { usersRepository } from '../repositories/users.repository.js';
+import {
+  DELIVERY_STATUS,
+  DELIVERY_STATUS_FOR_ORDER,
+  ORDER_STATUS,
+  USER_ROLES,
+} from '../constants/index.js';
+import { AppError, ERRORS } from '../errors/index.js';
+import { parsePagination, toPage } from '../utils/pagination.js';
+import { isPlainObject } from '../utils/validators.js';
+import { logger as appLogger } from '../utils/logger.js';
+
+const STATUSES = Object.values(DELIVERY_STATUS);
+// Error con que se responde al intentar asignar un pedido que ya no está recién creado
+const NOT_ASSIGNABLE_ERRORS = Object.freeze({
+  [ORDER_STATUS.DELIVERED]: ERRORS.ORDER_ALREADY_DELIVERED,
+  [ORDER_STATUS.CANCELLED]: ERRORS.ORDER_ALREADY_CANCELLED,
+});
+
+/**
+ * Reglas de negocio de entregas. No conoce Express ni Mongoose.
+ */
+export class DeliveriesService {
+  #repository;
+  #orders;
+  #users;
+  #logger;
+
+  /**
+   * @param {object} repository objeto con la interfaz de DeliveriesRepository
+   * @param {{ ordersRepository: object, usersRepository: object, logger?: object }} dependencias
+   *   `logger`: destino del registro de eventos; por defecto, el logger de la aplicación
+   */
+  constructor(repository, { ordersRepository: orders, usersRepository: users, logger = appLogger }) {
+    this.#repository = repository;
+    this.#orders = orders;
+    this.#users = users;
+    this.#logger = logger;
+  }
+
+  /**
+   * @param {{ status?: string, page?: string, limit?: string }} [query] estado por el que filtrar
+   *   (sin él cuentan todas) y página pedida
+   * @returns {Promise<{ items: object[], page: number, limit: number, total: number,
+   *   totalPages: number }>}
+   * @throws {AppError} INVALID_PAGINATION, o INVALID_DELIVERY_STATUS si el estado no existe
+   */
+  async list(query = {}) {
+    const { status } = query;
+    const pagina = parsePagination(query);
+    if (status !== undefined && !STATUSES.includes(status)) {
+      throw new AppError(
+        ERRORS.INVALID_DELIVERY_STATUS,
+        `El estado indicado no es válido para una entrega. Estados válidos: ${STATUSES.join(', ')}`,
+      );
+    }
+    return toPage(await this.#repository.getPage({ status }, pagina), pagina);
+  }
+
+  /**
+   * @param {string} id
+   * @returns {Promise<object>}
+   * @throws {AppError} INVALID_ID o DELIVERY_NOT_FOUND
+   */
+  async getById(id) {
+    if (!this.#repository.isValidId(id)) throw new AppError(ERRORS.INVALID_ID);
+    const entrega = await this.#repository.getById(id);
+    if (!entrega) throw new AppError(ERRORS.DELIVERY_NOT_FOUND);
+    return entrega;
+  }
+
+  /**
+   * Asigna un repartidor a un pedido recién creado: crea su entrega (o completa la que estaba
+   * pendiente), deja al repartidor no disponible y pasa el pedido a `assigned`.
+   *
+   * @param {unknown} body `{ order, driver }`
+   * @returns {Promise<object>} la entrega asignada
+   * @throws {AppError} VALIDATION_ERROR, ORDER_NOT_FOUND, ORDER_ALREADY_DELIVERED,
+   *   ORDER_ALREADY_CANCELLED, DELIVERY_ALREADY_ASSIGNED, USER_NOT_FOUND, INVALID_USER_ROLE
+   *   o DRIVER_NOT_AVAILABLE
+   */
+  async assign(body) {
+    const { order: orderId, driver: driverId } = isPlainObject(body) ? body : {};
+    if (!this.#orders.isValidId(orderId) || !this.#users.isValidId(driverId)) {
+      throw new AppError(
+        ERRORS.VALIDATION_ERROR,
+        'order y driver son obligatorios y deben ser identificadores válidos',
+      );
+    }
+
+    const pedido = await this.#orders.getById(orderId);
+    if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+    if (NOT_ASSIGNABLE_ERRORS[pedido.status]) throw new AppError(NOT_ASSIGNABLE_ERRORS[pedido.status]);
+    if (pedido.status !== ORDER_STATUS.CREATED) throw new AppError(ERRORS.DELIVERY_ALREADY_ASSIGNED);
+
+    const repartidor = await this.#users.getById(driverId);
+    if (!repartidor) throw new AppError(ERRORS.USER_NOT_FOUND, 'No se encontró el repartidor indicado');
+    if (repartidor.role !== USER_ROLES.DRIVER) {
+      throw new AppError(
+        ERRORS.INVALID_USER_ROLE,
+        `Solo un usuario con rol ${USER_ROLES.DRIVER} puede tomar una entrega`,
+      );
+    }
+
+    const pendiente = await this.#repository.getByOrder(orderId);
+    if (pendiente?.driver) throw new AppError(ERRORS.DELIVERY_ALREADY_ASSIGNED);
+
+    // La reserva es atómica: si dos peticiones piden al mismo repartidor, solo una lo obtiene
+    const reservado = await this.#users.reserveById(driverId, USER_ROLES.DRIVER);
+    if (!reservado) throw new AppError(ERRORS.DRIVER_NOT_AVAILABLE);
+
+    // Primero existe la entrega y después el pedido pasa a `assigned`: así, quien cancele el
+    // pedido en cualquier momento encuentra la entrega y puede liberar al repartidor
+    let entrega;
+    try {
+      entrega = pendiente
+        ? await this.#repository.assignDriver(pendiente._id, driverId, {
+            from: DELIVERY_STATUS.PENDING,
+            to: DELIVERY_STATUS.ASSIGNED,
+          })
+        : await this.#repository.create({
+            order: orderId,
+            driver: driverId,
+            status: DELIVERY_STATUS.ASSIGNED,
+            priority: pedido.priority,
+          });
+      if (!entrega) throw new AppError(ERRORS.DELIVERY_ALREADY_ASSIGNED);
+    } catch (error) {
+      // Sin entrega, el repartidor reservado vuelve a quedar disponible
+      await this.#users.setAvailability([driverId], true);
+      throw error;
+    }
+
+    // El paso a `assigned` solo ocurre si el pedido sigue en `created`: si otra petición lo
+    // canceló entre la lectura y este punto, la asignación se deshace
+    const asignado = await this.#orders.updateStatus(
+      orderId,
+      ORDER_STATUS.CREATED,
+      ORDER_STATUS.ASSIGNED,
+    );
+    if (!asignado) await this.#undoAssignment({ orderId, driverId, entrega, eraPendiente: Boolean(pendiente) });
+
+    this.#logger.info(`Entrega ${entrega._id} asignada: pedido ${orderId}, repartidor ${driverId}`);
+    return this.#repository.getById(entrega._id);
+  }
+
+  /** Deshace una asignación cuyo pedido dejó de estar en `created` y lanza el error que corresponde. */
+  async #undoAssignment({ orderId, driverId, entrega, eraPendiente }) {
+    const pedido = await this.#orders.getById(orderId);
+    if (eraPendiente) {
+      // La entrega ya existía: queda sin repartidor y en el estado que le corresponde a su pedido
+      const estado = DELIVERY_STATUS_FOR_ORDER[pedido?.status] ?? DELIVERY_STATUS.PENDING;
+      await this.#repository.unassignDriver(entrega._id, estado);
+    } else {
+      await this.#repository.deleteById(entrega._id);
+    }
+    await this.#users.setAvailability([driverId], true);
+    this.#logger.warning(
+      `Asignación deshecha: el pedido ${orderId} cambió de estado mientras se le asignaba el repartidor ${driverId}`,
+    );
+    throw new AppError(NOT_ASSIGNABLE_ERRORS[pedido?.status] ?? ERRORS.DELIVERY_ALREADY_ASSIGNED);
+  }
+}
+
+export const deliveriesService = new DeliveriesService(deliveriesRepository, {
+  ordersRepository,
+  usersRepository,
+});

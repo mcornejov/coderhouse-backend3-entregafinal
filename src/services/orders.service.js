@@ -1,0 +1,341 @@
+import { ordersRepository } from '../repositories/orders.repository.js';
+import { usersRepository } from '../repositories/users.repository.js';
+import { deliveriesRepository } from '../repositories/deliveries.repository.js';
+import { documentsService } from './documents.service.js';
+import {
+  DEFAULT_ORDER_STATUS,
+  DELIVERY_FINAL_STATUSES,
+  DELIVERY_PRIORITY,
+  DELIVERY_STATUS_FOR_ORDER,
+  DOCUMENT_TYPES,
+  ORDER_LIMITS,
+  ORDER_STATUS,
+  ORDER_TRANSITIONS,
+  UPLOAD_FIELDS,
+  USER_ROLES,
+} from '../constants/index.js';
+import { AppError, ERRORS } from '../errors/index.js';
+import { parsePagination, toPage } from '../utils/pagination.js';
+import { calculateOrderTotal } from '../utils/orders.js';
+import { logger as appLogger } from '../utils/logger.js';
+import {
+  hasLetterOrDigit,
+  isNonNegativeNumber,
+  isPlainObject,
+  isTextBetween,
+  pickDefined,
+} from '../utils/validators.js';
+
+const STATUSES = Object.values(ORDER_STATUS);
+const PRIORITIES = Object.values(DELIVERY_PRIORITY);
+const ITEM_FIELDS = Object.freeze(['name', 'quantity', 'price']);
+// Error con que se responde al intentar modificar un pedido que ya terminó
+const FINAL_STATUS_ERRORS = Object.freeze({
+  [ORDER_STATUS.DELIVERED]: ERRORS.ORDER_ALREADY_DELIVERED,
+  [ORDER_STATUS.CANCELLED]: ERRORS.ORDER_ALREADY_CANCELLED,
+});
+
+/**
+ * Reglas de negocio de pedidos. No conoce Express ni Mongoose: comunica los problemas
+ * lanzando un AppError con la entrada del diccionario que corresponde.
+ */
+export class OrdersService {
+  #repository;
+  #users;
+  #deliveries;
+  #logger;
+  #documents;
+
+  /**
+   * @param {object} repository objeto con la interfaz de OrdersRepository
+   * @param {{ usersRepository: object, deliveriesRepository: object, logger?: object,
+   *   documents?: object }} dependencias
+   *   `logger`: destino del registro de eventos; por defecto, el logger de la aplicación.
+   *   `documents`: service que guarda los archivos subidos; por defecto, el de la aplicación.
+   */
+  constructor(
+    repository,
+    {
+      usersRepository: users,
+      deliveriesRepository: deliveries,
+      logger = appLogger,
+      documents = documentsService,
+    },
+  ) {
+    this.#repository = repository;
+    this.#users = users;
+    this.#deliveries = deliveries;
+    this.#logger = logger;
+    this.#documents = documents;
+  }
+
+  /**
+   * @param {{ status?: string, page?: string, limit?: string }} [query] estado por el que filtrar
+   *   (sin él cuentan todos) y página pedida
+   * @returns {Promise<{ items: object[], page: number, limit: number, total: number,
+   *   totalPages: number }>}
+   * @throws {AppError} INVALID_PAGINATION, o INVALID_ORDER_STATUS si el estado no existe
+   */
+  async list(query = {}) {
+    const { status } = query;
+    const pagina = parsePagination(query);
+    if (status !== undefined) this.#assertKnownStatus(status);
+    return toPage(await this.#repository.getPage({ status }, pagina), pagina);
+  }
+
+  /**
+   * @param {string} id
+   * @returns {Promise<object>}
+   * @throws {AppError} INVALID_ID u ORDER_NOT_FOUND
+   */
+  async getById(id) {
+    if (!this.#repository.isValidId(id)) throw new AppError(ERRORS.INVALID_ID);
+    const pedido = await this.#repository.getById(id);
+    if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+    return pedido;
+  }
+
+  /**
+   * Crea un pedido para un cliente existente. El total se calcula a partir de los items y el
+   * pedido nace en estado `created`; ninguno de los dos se recibe del cliente.
+   *
+   * @param {unknown} body `{ customer, items, deliveryAddress, priority? }`
+   * @returns {Promise<object>} el pedido creado
+   * @throws {AppError} VALIDATION_ERROR, ORDER_ITEMS_REQUIRED, USER_NOT_FOUND o INVALID_USER_ROLE
+   */
+  async create(body) {
+    if (!isPlainObject(body)) {
+      throw new AppError(ERRORS.VALIDATION_ERROR, 'El cuerpo de la petición debe ser un objeto JSON');
+    }
+    const { customer, items, deliveryAddress, priority } = body;
+
+    if (!Array.isArray(items) || items.length === 0) throw new AppError(ERRORS.ORDER_ITEMS_REQUIRED);
+    this.#assertValidOrderData({ customer, items, deliveryAddress, priority });
+
+    const cliente = await this.#users.getById(customer);
+    if (!cliente) {
+      throw new AppError(
+        ERRORS.USER_NOT_FOUND,
+        'No se encontró el usuario indicado para crear el pedido',
+      );
+    }
+    if (cliente.role !== USER_ROLES.USER) {
+      throw new AppError(
+        ERRORS.INVALID_USER_ROLE,
+        `Solo un usuario con rol ${USER_ROLES.USER} puede ser el cliente de un pedido`,
+      );
+    }
+
+    const itemsLimpios = items.map((item) => pickDefined(item, ITEM_FIELDS));
+    const pedido = await this.#repository.create({
+      customer,
+      items: itemsLimpios,
+      deliveryAddress: deliveryAddress.trim(),
+      priority: priority ?? DELIVERY_PRIORITY.NORMAL,
+      total: calculateOrderTotal(itemsLimpios),
+      status: DEFAULT_ORDER_STATUS,
+    });
+
+    // Si el cliente fue eliminado mientras se guardaba el pedido, el pedido no debe quedar
+    if (!(await this.#users.getById(customer))) {
+      await this.#repository.deleteById(pedido._id);
+      this.#logger.warning(
+        `Pedido ${pedido._id} descartado: su cliente ${customer} fue eliminado mientras se creaba`,
+      );
+      throw new AppError(
+        ERRORS.USER_NOT_FOUND,
+        'No se encontró el usuario indicado para crear el pedido',
+      );
+    }
+
+    this.#logger.info(`Pedido creado: ${pedido._id} (cliente ${customer}, total ${pedido.total})`);
+    return pedido;
+  }
+
+  /**
+   * Cambia el estado de un pedido respetando ORDER_TRANSITIONS. Mantiene coherente la entrega
+   * del pedido y, cuando el pedido termina, deja libre a su repartidor.
+   *
+   * @param {string} id
+   * @param {unknown} body `{ status }`
+   * @returns {Promise<object>} el pedido actualizado
+   * @throws {AppError} INVALID_ID, INVALID_ORDER_STATUS, ORDER_NOT_FOUND, ORDER_ALREADY_DELIVERED,
+   *   ORDER_ALREADY_CANCELLED o INVALID_STATUS_TRANSITION
+   */
+  async changeStatus(id, body) {
+    if (!this.#repository.isValidId(id)) throw new AppError(ERRORS.INVALID_ID);
+    const nuevo = isPlainObject(body) ? body.status : undefined;
+    this.#assertKnownStatus(nuevo);
+
+    const pedido = await this.#repository.getById(id);
+    if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+
+    const actual = pedido.status;
+    if (FINAL_STATUS_ERRORS[actual]) throw new AppError(FINAL_STATUS_ERRORS[actual]);
+
+    const permitidos = ORDER_TRANSITIONS[actual];
+    if (!permitidos.includes(nuevo)) {
+      throw new AppError(
+        ERRORS.INVALID_STATUS_TRANSITION,
+        `Un pedido en estado ${actual} solo puede pasar a: ${permitidos.join(', ')}`,
+      );
+    }
+
+    // El cambio solo se aplica si el pedido sigue en el estado que se leyó
+    const actualizado = await this.#repository.updateStatus(id, actual, nuevo);
+    if (!actualizado) {
+      throw new AppError(
+        ERRORS.INVALID_STATUS_TRANSITION,
+        'El pedido cambió de estado mientras se procesaba la petición',
+      );
+    }
+
+    try {
+      await this.#syncDelivery(id, nuevo);
+    } catch (error) {
+      // Si la entrega no se pudo actualizar, el pedido vuelve a su estado anterior para que
+      // la operación se pueda reintentar
+      await this.#repository.updateStatus(id, nuevo, actual);
+      this.#logger.warning(
+        `Pedido ${id}: no se pudo actualizar su entrega y el estado volvió a ${actual}`,
+      );
+      throw error;
+    }
+
+    this.#logger.info(`Pedido ${id}: estado ${actual} → ${nuevo}`);
+    return actualizado;
+  }
+
+  /**
+   * Asocia un comprobante de entrega a un pedido. El archivo ya fue recibido por el middleware
+   * de carga: aquí se valida la petición, el archivo pasa a la carpeta de comprobantes y sus
+   * metadatos quedan registrados en el pedido. Un pedido tiene un solo comprobante: una carga
+   * nueva reemplaza a la anterior. Subir el comprobante no cambia el estado del pedido.
+   *
+   * @param {string} id
+   * @param {{ file?: object, type?: unknown }} carga archivo recibido; `type` es opcional y,
+   *   si viene, debe ser el tipo de documento de un comprobante
+   * @returns {Promise<object>} el pedido actualizado, con su comprobante
+   * @throws {AppError} INVALID_ID, FILE_REQUIRED, INVALID_DOCUMENT_TYPE, ORDER_NOT_FOUND,
+   *   ORDER_ALREADY_CANCELLED o UPLOAD_ERROR
+   */
+  async addProof(id, { file, type } = {}) {
+    try {
+      if (!this.#repository.isValidId(id)) throw new AppError(ERRORS.INVALID_ID);
+      this.#documents.assertReceived(file, UPLOAD_FIELDS.PROOF);
+      // Un formulario HTML envía el campo vacío cuando no se elige un valor: cuenta como ausente
+      const sinTipo = type === undefined || type === '';
+      if (!sinTipo && type !== DOCUMENT_TYPES.DELIVERY_PROOF) {
+        throw new AppError(
+          ERRORS.INVALID_DOCUMENT_TYPE,
+          `El campo type es opcional en este endpoint; si se envía, debe ser ${DOCUMENT_TYPES.DELIVERY_PROOF}`,
+        );
+      }
+
+      const pedido = await this.#repository.getById(id);
+      if (!pedido) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+      if (pedido.status === ORDER_STATUS.CANCELLED) {
+        throw new AppError(
+          ERRORS.ORDER_ALREADY_CANCELLED,
+          'El pedido fue cancelado y no admite un comprobante de entrega',
+        );
+      }
+
+      const guardado = await this.#documents.store(file, DOCUMENT_TYPES.DELIVERY_PROOF, (proof) =>
+        this.#repository.replaceProof(id, proof),
+      );
+      if (!guardado) throw new AppError(ERRORS.ORDER_NOT_FOUND);
+
+      const { document, result } = guardado;
+      const reemplazo = result.previous ? ` (reemplaza a ${result.previous.fileName})` : '';
+      if (result.previous) await this.#documents.remove([result.previous]);
+
+      this.#logger.info(
+        `Comprobante asociado al pedido ${id}: archivo ${document.fileName} (${document.size} bytes)${reemplazo}`,
+      );
+      // El comprobante ya quedó registrado y el archivo anterior, borrado: si esta lectura
+      // falla, la respuesta es un error, pero el archivo y su registro siguen coincidiendo
+      return await this.#repository.getById(id);
+    } catch (error) {
+      await this.#documents.discard(file);
+      throw error;
+    }
+  }
+
+  /** Lleva la entrega del pedido al estado que corresponde y libera al repartidor si terminó. */
+  async #syncDelivery(orderId, orderStatus) {
+    const deliveryStatus = DELIVERY_STATUS_FOR_ORDER[orderStatus];
+    if (!deliveryStatus) return;
+
+    const entrega = await this.#deliveries.setStatusByOrder(orderId, deliveryStatus);
+    if (entrega?.driver && DELIVERY_FINAL_STATUSES.includes(deliveryStatus)) {
+      await this.#users.setAvailability([entrega.driver], true);
+    }
+  }
+
+  #assertKnownStatus(status) {
+    if (!STATUSES.includes(status)) {
+      throw new AppError(
+        ERRORS.INVALID_ORDER_STATUS,
+        `El estado indicado no es válido para un pedido. Estados válidos: ${STATUSES.join(', ')}`,
+      );
+    }
+  }
+
+  #assertValidOrderData({ customer, items, deliveryAddress, priority }) {
+    const problemas = [];
+    const {
+      ADDRESS_MIN_LENGTH,
+      ADDRESS_MAX_LENGTH,
+      ITEM_NAME_MAX_LENGTH,
+      MAX_ITEMS,
+      MAX_ITEM_QUANTITY,
+      MAX_ITEM_PRICE,
+    } = ORDER_LIMITS;
+
+    if (!this.#users.isValidId(customer)) {
+      problemas.push('customer debe ser el identificador de un usuario');
+    }
+    if (
+      !isTextBetween(deliveryAddress, ADDRESS_MIN_LENGTH, ADDRESS_MAX_LENGTH) ||
+      !hasLetterOrDigit(deliveryAddress)
+    ) {
+      problemas.push(
+        `deliveryAddress debe ser un texto de ${ADDRESS_MIN_LENGTH} a ${ADDRESS_MAX_LENGTH} caracteres`,
+      );
+    }
+    if (priority !== undefined && !PRIORITIES.includes(priority)) {
+      problemas.push(`priority debe ser uno de: ${PRIORITIES.join(', ')}`);
+    }
+    if (items.length > MAX_ITEMS) {
+      problemas.push(`items admite como máximo ${MAX_ITEMS} elementos`);
+    }
+
+    const itemsValidos = items.every(
+      (item) =>
+        isPlainObject(item) &&
+        isTextBetween(item.name, 1, ITEM_NAME_MAX_LENGTH) &&
+        Number.isSafeInteger(item.quantity) &&
+        item.quantity >= 1 &&
+        item.quantity <= MAX_ITEM_QUANTITY &&
+        isNonNegativeNumber(item.price) &&
+        item.price <= MAX_ITEM_PRICE,
+    );
+    if (!itemsValidos) {
+      problemas.push(
+        `cada item debe tener name (texto), quantity (entero de 1 a ${MAX_ITEM_QUANTITY}) y price (número de 0 a ${MAX_ITEM_PRICE})`,
+      );
+    }
+
+    if (problemas.length > 0) {
+      throw new AppError(ERRORS.VALIDATION_ERROR, `Datos inválidos: ${problemas.join('; ')}`, {
+        details: problemas,
+      });
+    }
+  }
+}
+
+export const ordersService = new OrdersService(ordersRepository, {
+  usersRepository,
+  deliveriesRepository,
+});

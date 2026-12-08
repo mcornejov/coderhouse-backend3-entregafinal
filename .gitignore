@@ -1,0 +1,41 @@
+# Dependencias
+node_modules/
+
+# Variables de entorno y credenciales: nunca se versionan. Solo las plantillas, sin valores reales
+.env
+.env.*
+!.env.example
+!.env.test.example
+*.pem
+*.key
+
+# El proyecto fija sus versiones con pnpm-lock.yaml
+package-lock.json
+
+# Registros que genera la aplicación: la carpeta se conserva (.gitkeep), su contenido no
+logs/*
+!logs/.gitkeep
+*.log
+npm-debug.log*
+
+# Archivos subidos por los usuarios: se conservan las carpetas (.gitkeep), nunca su contenido
+uploads/**
+!uploads/**/
+!uploads/**/.gitkeep
+
+# Informe de cobertura de los tests (pnpm coverage)
+coverage/
+.nyc_output/
+
+# Temporales (solo en la raíz: uploads/tmp es una carpeta del proyecto)
+/tmp/
+/temp/
+*.tmp
+*.swp
+*~
+
+# Sistema operativo y editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

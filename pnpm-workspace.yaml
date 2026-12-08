@@ -1,0 +1,5 @@
+allowBuilds:
+  # Dependencia de Swagger UI cuyo único script de instalación envía estadísticas de uso: no se ejecuta
+  '@scarf/scarf': false
+  bcrypt: true
+  mongodb-memory-server: true

@@ -1,0 +1,247 @@
+# Herramientas de desarrollo: con NODE_ENV=production estas rutas no existen (responden 404
+# ROUTE_NOT_FOUND) y tampoco aparecen en la documentación.
+paths:
+
+  /api/mocks/users:
+    get:
+      tags: [Mocks]
+      summary: Ver usuarios de prueba (sin guardar)
+      operationId: previewMockUsers
+      description: 'Genera clientes y repartidores simulados: cerca del 30 % son repartidores (`role: driver`).'
+      parameters:
+        - $ref: '#/components/parameters/MockQuantity'
+      responses:
+        '200':
+          description: Usuarios simulados. No se guardan en la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockUserListResponse'
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mocks/drivers:
+    get:
+      tags: [Mocks]
+      summary: Ver repartidores de prueba (sin guardar)
+      operationId: previewMockDrivers
+      description: 'Genera solo repartidores simulados (`role: driver`).'
+      parameters:
+        - $ref: '#/components/parameters/MockQuantity'
+      responses:
+        '200':
+          description: Repartidores simulados. No se guardan en la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockUserListResponse'
+              example:
+                status: success
+                payload:
+                  - firstName: Diego
+                    lastName: Rojas Pino
+                    email: diego.rojas.pino.3fa9c1@test.com
+                    role: driver
+                    isAvailable: true
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mocks/orders:
+    get:
+      tags: [Mocks]
+      summary: Ver pedidos de prueba (sin guardar)
+      operationId: previewMockOrders
+      description: 'Genera pedidos simulados de 1 a 3 items, con el total calculado y estado `created`.'
+      parameters:
+        - $ref: '#/components/parameters/MockQuantity'
+      responses:
+        '200':
+          description: Pedidos simulados. No se guardan en la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockOrderListResponse'
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mocks/deliveries:
+    get:
+      tags: [Mocks]
+      summary: Ver entregas de prueba (sin guardar)
+      operationId: previewMockDeliveries
+      description: 'Genera entregas simuladas; las que no alcanzan repartidor quedan `pending` y con `driver: null`.'
+      parameters:
+        - $ref: '#/components/parameters/MockQuantity'
+      responses:
+        '200':
+          description: Entregas simuladas. No se guardan en la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockDeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mocks/mockingusers:
+    get:
+      tags: [Mocks]
+      summary: Ver usuarios de prueba (alias de /api/mocks/users)
+      operationId: previewMockingUsers
+      description: 'Equivale a `GET /api/mocks/users`. Sin `qty` devuelve 50 usuarios.'
+      parameters:
+        - $ref: '#/components/parameters/MockQuantity'
+      responses:
+        '200':
+          description: Usuarios simulados. No se guardan en la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockUserListResponse'
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mocks/mockingorders:
+    get:
+      tags: [Mocks]
+      summary: Ver pedidos de prueba (alias de /api/mocks/orders)
+      operationId: previewMockingOrders
+      description: 'Equivale a `GET /api/mocks/orders`. Sin `qty` devuelve 50 pedidos.'
+      parameters:
+        - $ref: '#/components/parameters/MockQuantity'
+      responses:
+        '200':
+          description: Pedidos simulados. No se guardan en la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockOrderListResponse'
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mocks/seed:
+    post:
+      tags: [Mocks]
+      summary: Insertar usuarios de prueba
+      operationId: seedMockUsers
+      description: |
+        Inserta en MongoDB la cantidad de usuarios indicada (clientes y repartidores). Todos quedan
+        con la contraseña `coder123`, guardada como hash.
+      parameters:
+        - name: qty
+          in: query
+          required: true
+          description: Cantidad de usuarios a insertar, entre 1 y 100. Aquí es obligatoria, porque la operación escribe en la base.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+          example: 10
+      responses:
+        '201':
+          description: Usuarios insertados.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      payload:
+                        $ref: '#/components/schemas/MockLoadSummary'
+        '400':
+          $ref: '#/components/responses/InvalidMockAmount'
+        '500':
+          description: La base de datos falló durante la carga, u otra falla del servidor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                MOCK_GENERATION_ERROR:
+                  $ref: '#/components/examples/MOCK_GENERATION_ERROR'
+                INTERNAL_SERVER_ERROR:
+                  $ref: '#/components/examples/INTERNAL_SERVER_ERROR'
+
+  /api/mocks/generateData:
+    post:
+      tags: [Mocks]
+      summary: Insertar usuarios, pedidos y entregas relacionados
+      operationId: generateMockData
+      description: |
+        Inserta en este orden: usuarios, pedidos y entregas. Cada pedido se asocia a un cliente (de
+        esta carga o, si no se piden usuarios, de los que ya existan) y cada entrega a un pedido
+        distinto de la misma carga. Mientras queden repartidores disponibles, la entrega se asigna
+        a uno; el resto queda `pending`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MockAmounts'
+      responses:
+        '201':
+          description: Datos insertados; un resumen por colección.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      payload:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/MockLoadSummary'
+              example:
+                status: success
+                payload:
+                  - insertados: 10
+                    coleccion: users
+                  - insertados: 20
+                    coleccion: orders
+                  - insertados: 5
+                    coleccion: deliveries
+        '400':
+          description: |
+            Alguna cantidad no es un entero entre 0 y 100, las tres son 0, `deliveries` supera a
+            `orders`, se piden pedidos sin que existan clientes, o el cuerpo no es un objeto JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                INVALID_MOCK_AMOUNT:
+                  summary: Cantidad negativa
+                  value:
+                    status: error
+                    error: INVALID_MOCK_AMOUNT
+                    message: users debe ser un número entero entre 0 y 100
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          description: La base de datos falló durante la carga, u otra falla del servidor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                MOCK_GENERATION_ERROR:
+                  $ref: '#/components/examples/MOCK_GENERATION_ERROR'
+                INTERNAL_SERVER_ERROR:
+                  $ref: '#/components/examples/INTERNAL_SERVER_ERROR'

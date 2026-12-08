@@ -1,0 +1,333 @@
+paths:
+  /api/orders:
+    get:
+      tags: [Orders]
+      summary: Listar pedidos
+      operationId: listOrders
+      description: Devuelve los pedidos, del más nuevo al más antiguo, cada uno con el resumen de su cliente. Admite filtrar por estado. Los resultados van paginados; sin parámetros se devuelve la primera página, de 10 resultados.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Devuelve solo los pedidos en este estado.
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Una página de pedidos, con su posición y el total de resultados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderListResponse'
+        '400':
+          description: El estado indicado en el filtro no existe, o `page` o `limit` no son válidos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                INVALID_PAGINATION:
+                  $ref: '#/components/examples/INVALID_PAGINATION'
+                INVALID_ORDER_STATUS:
+                  $ref: '#/components/examples/INVALID_ORDER_STATUS'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Orders]
+      summary: Crear un pedido
+      operationId: createOrder
+      description: |
+        Crea un pedido para un cliente existente (un usuario con rol `user`). La API calcula el
+        `total` a partir de los items y deja el pedido en estado `created`; si el cuerpo trae
+        `total` o `status`, se ignoran.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      responses:
+        '201':
+          description: Pedido creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          description: Faltan los items, falta la dirección, algún dato es inválido, el cliente no tiene rol `user` o el cuerpo no es JSON válido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_ITEMS_REQUIRED:
+                  $ref: '#/components/examples/ORDER_ITEMS_REQUIRED'
+                VALIDATION_ERROR:
+                  $ref: '#/components/examples/VALIDATION_ERROR'
+                INVALID_USER_ROLE:
+                  summary: El cliente indicado no tiene rol user
+                  value:
+                    status: error
+                    error: INVALID_USER_ROLE
+                    message: Solo un usuario con rol user puede ser el cliente de un pedido
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '404':
+          description: El cliente indicado no existe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_NOT_FOUND:
+                  summary: Cliente inexistente
+                  value:
+                    status: error
+                    error: USER_NOT_FOUND
+                    message: No se encontró el usuario indicado para crear el pedido
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/orders/{oid}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      tags: [Orders]
+      summary: Obtener un pedido
+      operationId: getOrder
+      description: Devuelve un pedido por su identificador, con sus items y el resumen de su cliente.
+      responses:
+        '200':
+          description: Pedido solicitado, con el resumen de su cliente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          $ref: '#/components/responses/InvalidId'
+        '404':
+          description: No existe un pedido con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/orders/{oid}/status:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    patch:
+      tags: [Orders]
+      summary: Cambiar el estado de un pedido
+      operationId: updateOrderStatus
+      description: |
+        Cambios permitidos: `created` → `cancelled`; `assigned` → `picked_up` o `cancelled`;
+        `picked_up` → `in_transit`; `in_transit` → `delivered`. El paso a `assigned` no se hace
+        aquí: ocurre al asignar un repartidor con `POST /api/deliveries`.
+
+        La entrega del pedido sigue al pedido cuando este pasa a `in_transit`, `delivered` o
+        `cancelled` (en `picked_up` la entrega continúa `assigned`). Cuando el pedido se entrega
+        o se cancela, su repartidor vuelve a quedar disponible.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderStatusUpdate'
+      responses:
+        '200':
+          description: Pedido con su nuevo estado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          description: Identificador inválido, estado inexistente o ausente, o cuerpo que no es JSON válido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                INVALID_ORDER_STATUS:
+                  $ref: '#/components/examples/INVALID_ORDER_STATUS'
+                INVALID_ID:
+                  $ref: '#/components/examples/INVALID_ID'
+                BAD_REQUEST:
+                  $ref: '#/components/examples/BAD_REQUEST'
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '404':
+          description: No existe un pedido con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '409':
+          description: El estado existe, pero el pedido no puede pasar a él desde su estado actual.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                INVALID_STATUS_TRANSITION:
+                  $ref: '#/components/examples/INVALID_STATUS_TRANSITION'
+                ORDER_ALREADY_DELIVERED:
+                  $ref: '#/components/examples/ORDER_ALREADY_DELIVERED'
+                ORDER_ALREADY_CANCELLED:
+                  $ref: '#/components/examples/ORDER_ALREADY_CANCELLED'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/orders/{oid}/proof:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      summary: Subir el comprobante de entrega de un pedido
+      operationId: uploadOrderProof
+      description: |
+        Recibe un archivo en un formulario `multipart/form-data` y lo asocia al pedido como su
+        comprobante de entrega (por ejemplo, la foto del paquete entregado o la guía firmada).
+
+        - **Campo del archivo:** `proof`. Un solo archivo por petición.
+        - **Campos adicionales:** ninguno obligatorio. El tipo de documento es siempre
+          `delivery_proof`; `type` se puede omitir.
+        - **Archivos permitidos:** PDF, JPEG, PNG o WebP, de hasta 5 MB.
+
+        El archivo queda en `uploads/proofs` con un nombre generado por el servidor, y en el
+        pedido se registran solo sus metadatos (`proof`). Un pedido tiene un solo comprobante:
+        una carga nueva reemplaza a la anterior y borra su archivo. Subir el comprobante no
+        cambia el estado del pedido, y un pedido `cancelled` no lo admite.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OrderProofUpload'
+            encoding:
+              proof:
+                contentType: application/pdf, image/jpeg, image/png, image/webp
+      responses:
+        '200':
+          description: Comprobante guardado; se devuelve el pedido con su comprobante.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+              example:
+                status: success
+                payload:
+                  _id: 6b0d513fc67316526a3a14f8
+                  customer:
+                    _id: 6b0d513fc67316526a3a14f6
+                    firstName: Camila
+                    lastName: Torres
+                    email: camila.torres@test.com
+                  items:
+                    - name: Caja mediana
+                      quantity: 2
+                      price: 1500
+                  deliveryAddress: Av. Providencia 1234, Santiago
+                  total: 3000
+                  status: delivered
+                  priority: high
+                  proof:
+                    originalName: entrega-firmada.jpg
+                    fileName: 1796613342324-f152822518dc94d3.jpg
+                    path: uploads/proofs/1796613342324-f152822518dc94d3.jpg
+                    mimeType: image/jpeg
+                    size: 183540
+                    type: delivery_proof
+                    uploadedAt: '2026-12-07T10:21:05.118Z'
+                  createdAt: '2026-11-30T10:34:39.208Z'
+                  updatedAt: '2026-12-07T10:21:05.121Z'
+        '400':
+          description: Identificador inválido; falta el archivo o está vacío; el archivo viene en otro campo o llega más de uno; se envió un `type` distinto de `delivery_proof`; o el formulario no se puede leer o trae campos de más.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                FILE_REQUIRED:
+                  summary: La petición no trae un archivo
+                  value:
+                    status: error
+                    error: FILE_REQUIRED
+                    message: 'Falta el archivo: se envía en el campo proof de un formulario multipart/form-data'
+                EMPTY_FILE:
+                  summary: El archivo llegó sin contenido
+                  value:
+                    status: error
+                    error: FILE_REQUIRED
+                    message: El archivo enviado está vacío
+                UNEXPECTED_FILE_FIELD:
+                  summary: El archivo viene en un campo que no es proof
+                  value:
+                    status: error
+                    error: UNEXPECTED_FILE_FIELD
+                    message: Se espera un solo archivo, en el campo proof
+                INVALID_DOCUMENT_TYPE:
+                  summary: Se envió un type que no es delivery_proof
+                  value:
+                    status: error
+                    error: INVALID_DOCUMENT_TYPE
+                    message: El campo type es opcional en este endpoint; si se envía, debe ser delivery_proof
+                INVALID_ID:
+                  $ref: '#/components/examples/INVALID_ID'
+                UNREADABLE_FORM:
+                  summary: Formulario multipart incompleto o mal armado
+                  value:
+                    status: error
+                    error: BAD_REQUEST
+                    message: El formulario multipart no se pudo leer
+                TOO_MANY_FIELDS:
+                  summary: Más de 5 campos de texto, o un valor de más de 1 KB
+                  value:
+                    status: error
+                    error: BAD_REQUEST
+                    message: 'El formulario no es válido: admite el archivo y hasta 5 campos de texto de hasta 1 KB'
+        '404':
+          description: No existe un pedido con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+        '409':
+          description: El pedido está cancelado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_ALREADY_CANCELLED:
+                  summary: Pedido cancelado
+                  value:
+                    status: error
+                    error: ORDER_ALREADY_CANCELLED
+                    message: El pedido fue cancelado y no admite un comprobante de entrega
+        '413':
+          $ref: '#/components/responses/FileTooLarge'
+        '415':
+          $ref: '#/components/responses/InvalidFileType'
+        '500':
+          $ref: '#/components/responses/UploadServerError'

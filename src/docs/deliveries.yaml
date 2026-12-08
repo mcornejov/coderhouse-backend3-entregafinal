@@ -1,0 +1,143 @@
+paths:
+  /api/deliveries:
+    get:
+      tags: [Deliveries]
+      summary: Listar entregas
+      operationId: listDeliveries
+      description: Devuelve las entregas, de la más nueva a la más antigua, con el resumen de su pedido y de su repartidor. Admite filtrar por estado. Los resultados van paginados; sin parámetros se devuelve la primera página, de 10 resultados.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Devuelve solo las entregas en este estado.
+          schema:
+            $ref: '#/components/schemas/DeliveryStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Una página de entregas, con su posición y el total de resultados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          description: El estado indicado en el filtro no existe, o `page` o `limit` no son válidos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                INVALID_PAGINATION:
+                  $ref: '#/components/examples/INVALID_PAGINATION'
+                INVALID_DELIVERY_STATUS:
+                  $ref: '#/components/examples/INVALID_DELIVERY_STATUS'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Deliveries]
+      summary: Asignar un repartidor a un pedido
+      operationId: assignDelivery
+      description: |
+        Crea la entrega de un pedido en estado `created` (o completa la que estaba `pending`) y se
+        la asigna a un repartidor disponible. El repartidor pasa a no disponible y el pedido, a
+        `assigned`. El estado de la entrega no se cambia aquí: sigue al del pedido.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryInput'
+      responses:
+        '201':
+          description: Entrega asignada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryResponse'
+        '400':
+          description: Falta `order` o `driver`, alguno no es un identificador válido, el usuario indicado no es repartidor o el cuerpo no es JSON válido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                VALIDATION_ERROR:
+                  summary: Faltan datos o los identificadores son inválidos
+                  value:
+                    status: error
+                    error: VALIDATION_ERROR
+                    message: order y driver son obligatorios y deben ser identificadores válidos
+                INVALID_USER_ROLE:
+                  summary: El usuario indicado no es repartidor
+                  value:
+                    status: error
+                    error: INVALID_USER_ROLE
+                    message: Solo un usuario con rol driver puede tomar una entrega
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '404':
+          description: El pedido o el repartidor no existen.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ORDER_NOT_FOUND:
+                  $ref: '#/components/examples/ORDER_NOT_FOUND'
+                USER_NOT_FOUND:
+                  summary: Repartidor inexistente
+                  value:
+                    status: error
+                    error: USER_NOT_FOUND
+                    message: No se encontró el repartidor indicado
+        '409':
+          description: El pedido ya tiene repartidor, ya terminó, o el repartidor está ocupado con otra entrega.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                DELIVERY_ALREADY_ASSIGNED:
+                  $ref: '#/components/examples/DELIVERY_ALREADY_ASSIGNED'
+                DRIVER_NOT_AVAILABLE:
+                  $ref: '#/components/examples/DRIVER_NOT_AVAILABLE'
+                ORDER_ALREADY_DELIVERED:
+                  $ref: '#/components/examples/ORDER_ALREADY_DELIVERED'
+                ORDER_ALREADY_CANCELLED:
+                  $ref: '#/components/examples/ORDER_ALREADY_CANCELLED'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/deliveries/{did}:
+    parameters:
+      - $ref: '#/components/parameters/DeliveryId'
+    get:
+      tags: [Deliveries]
+      summary: Obtener una entrega
+      operationId: getDelivery
+      description: Devuelve una entrega por su identificador, con el resumen de su pedido y de su repartidor.
+      responses:
+        '200':
+          description: Entrega solicitada, con el resumen de su pedido y de su repartidor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryResponse'
+        '400':
+          $ref: '#/components/responses/InvalidId'
+        '404':
+          description: No existe una entrega con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                DELIVERY_NOT_FOUND:
+                  $ref: '#/components/examples/DELIVERY_NOT_FOUND'
+        '500':
+          $ref: '#/components/responses/ServerError'

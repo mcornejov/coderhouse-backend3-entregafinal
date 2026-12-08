@@ -1,0 +1,58 @@
+paths:
+  /:
+    get:
+      tags: [General]
+      summary: Bienvenida
+      operationId: getWelcome
+      description: Permite comprobar que la API está en marcha.
+      responses:
+        '200':
+          description: Mensaje de bienvenida.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                status: success
+                message: Bienvenido a ShipNow API
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /health:
+    get:
+      tags: [General]
+      summary: Health check
+      operationId: getHealth
+      description: |
+        Informa si la API puede atender peticiones: entorno de ejecución, segundos que lleva en
+        marcha, fecha y hora de la consulta y estado de la conexión con la base de datos. Es la
+        ruta que consulta el `HEALTHCHECK` de la imagen Docker. No expone variables de entorno,
+        credenciales ni rutas del servidor, y no hace ninguna operación en la base.
+      responses:
+        '200':
+          description: La API está en marcha y conectada a la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: success
+                payload:
+                  environment: production
+                  uptime: 3725
+                  timestamp: '2026-12-07T10:45:12.304Z'
+                  database: connected
+        '503':
+          description: La API está en marcha, pero sin conexión con la base de datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: Sin conexión con la base de datos
+                  value:
+                    status: error
+                    error: SERVICE_UNAVAILABLE
+                    message: 'La API no puede atender peticiones: no hay conexión con la base de datos'
+        '500':
+          $ref: '#/components/responses/InternalError'

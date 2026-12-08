@@ -1,0 +1,347 @@
+paths:
+  /api/users:
+    get:
+      tags: [Users]
+      summary: Listar usuarios
+      operationId: listUsers
+      description: Devuelve los usuarios, del más nuevo al más antiguo. Admite filtrar por rol. Los resultados van paginados; sin parámetros se devuelve la primera página, de 10 resultados.
+      parameters:
+        - name: role
+          in: query
+          required: false
+          description: Devuelve solo los usuarios con este rol.
+          schema:
+            $ref: '#/components/schemas/UserRole'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Una página de usuarios, con su posición y el total de resultados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListResponse'
+        '400':
+          description: El rol indicado en el filtro no existe, o `page` o `limit` no son válidos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                INVALID_PAGINATION:
+                  $ref: '#/components/examples/INVALID_PAGINATION'
+                INVALID_USER_ROLE:
+                  summary: Rol inexistente
+                  value:
+                    status: error
+                    error: INVALID_USER_ROLE
+                    message: 'El filtro role debe ser uno de: admin, user, driver, store'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Users]
+      summary: Registrar un usuario
+      operationId: createUser
+      description: Crea un usuario. Si no se indica `role`, queda como `user` (cliente). La contraseña se guarda como hash.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserInput'
+      responses:
+        '201':
+          description: Usuario creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          description: Falta un campo obligatorio, algún valor es inválido, el rol no existe o el cuerpo no es JSON válido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                VALIDATION_ERROR:
+                  summary: Faltan campos obligatorios
+                  value:
+                    status: error
+                    error: VALIDATION_ERROR
+                    message: 'Faltan campos obligatorios: lastName, email, password'
+                INVALID_USER_ROLE:
+                  $ref: '#/components/examples/INVALID_USER_ROLE'
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '409':
+          description: Ya existe un usuario con ese email.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_ALREADY_EXISTS:
+                  $ref: '#/components/examples/USER_ALREADY_EXISTS'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/users/{uid}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Users]
+      summary: Obtener un usuario
+      operationId: getUser
+      description: Devuelve un usuario por su identificador. La contraseña nunca se incluye.
+      responses:
+        '200':
+          description: Usuario solicitado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/InvalidId'
+        '404':
+          description: No existe un usuario con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_NOT_FOUND:
+                  $ref: '#/components/examples/USER_NOT_FOUND'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    put:
+      tags: [Users]
+      summary: Actualizar un usuario
+      operationId: updateUser
+      description: Modifica `firstName`, `lastName` o `role`. El rol no se puede cambiar si el usuario tiene pedidos o entregas.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+      responses:
+        '200':
+          description: Usuario actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          description: Identificador inválido, ningún campo modificable, valor inválido, rol inexistente o cuerpo que no es JSON válido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                VALIDATION_ERROR:
+                  summary: Ningún campo modificable
+                  value:
+                    status: error
+                    error: VALIDATION_ERROR
+                    message: 'Debes enviar al menos un campo para actualizar: firstName, lastName, role'
+                INVALID_USER_ROLE:
+                  $ref: '#/components/examples/INVALID_USER_ROLE'
+                INVALID_ID:
+                  $ref: '#/components/examples/INVALID_ID'
+                BAD_REQUEST:
+                  $ref: '#/components/examples/BAD_REQUEST'
+                INVALID_JSON:
+                  $ref: '#/components/examples/INVALID_JSON'
+        '404':
+          description: No existe un usuario con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_NOT_FOUND:
+                  $ref: '#/components/examples/USER_NOT_FOUND'
+        '409':
+          description: Se quiso cambiar el rol de un usuario que tiene pedidos o entregas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_HAS_RELATED_DATA:
+                  summary: Usuario con pedidos o entregas
+                  value:
+                    status: error
+                    error: USER_HAS_RELATED_DATA
+                    message: No se puede cambiar el rol de un usuario que tiene pedidos o entregas asociados
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags: [Users]
+      summary: Eliminar un usuario
+      operationId: deleteUser
+      description: Solo se puede eliminar un usuario sin pedidos ni entregas, cualquiera sea el estado de estos. Los documentos que subió se borran del servidor.
+      responses:
+        '200':
+          description: Usuario eliminado; se devuelven sus datos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/InvalidId'
+        '404':
+          description: No existe un usuario con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_NOT_FOUND:
+                  $ref: '#/components/examples/USER_NOT_FOUND'
+        '409':
+          description: El usuario tiene pedidos o entregas asociados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_HAS_RELATED_DATA:
+                  $ref: '#/components/examples/USER_HAS_RELATED_DATA'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/users/{uid}/documents:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    post:
+      tags: [Users]
+      summary: Subir un documento de un usuario
+      operationId: uploadUserDocument
+      description: |
+        Recibe un archivo en un formulario `multipart/form-data` y lo asocia al usuario.
+
+        - **Campo del archivo:** `document`. Un solo archivo por petición.
+        - **Campo adicional obligatorio:** `type`, el tipo de documento: `user_document` o
+          `driver_license`.
+        - **Archivos permitidos:** PDF, JPEG, PNG o WebP, de hasta 5 MB.
+
+        El archivo queda en la carpeta de su tipo (`uploads/documents` o `uploads/licenses`) con
+        un nombre generado por el servidor, y en el usuario se registran solo sus metadatos. Un
+        usuario puede tener hasta 10 documentos. Si la carga se rechaza, el archivo no se guarda.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserDocumentUpload'
+            encoding:
+              document:
+                contentType: application/pdf, image/jpeg, image/png, image/webp
+      responses:
+        '200':
+          description: Documento guardado; se devuelve el usuario con todos sus documentos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              example:
+                status: success
+                payload:
+                  _id: 6b0d513fc67316526a3a14f6
+                  firstName: Camila
+                  lastName: Torres
+                  email: camila.torres@test.com
+                  role: user
+                  isAvailable: true
+                  documents:
+                    - originalName: cedula.pdf
+                      fileName: 1796613342261-9888f468cc6ed883.pdf
+                      path: uploads/documents/1796613342261-9888f468cc6ed883.pdf
+                      mimeType: application/pdf
+                      size: 48213
+                      type: user_document
+                      uploadedAt: '2026-12-07T10:15:42.270Z'
+                  createdAt: '2026-11-30T10:34:39.142Z'
+                  updatedAt: '2026-12-07T10:15:42.273Z'
+        '400':
+          description: Identificador inválido; falta el archivo o está vacío; el archivo viene en otro campo o llega más de uno; `type` falta o no es un tipo de documento de usuario; o el formulario no se puede leer o trae campos de más.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                FILE_REQUIRED:
+                  summary: La petición no trae un archivo
+                  value:
+                    status: error
+                    error: FILE_REQUIRED
+                    message: 'Falta el archivo: se envía en el campo document de un formulario multipart/form-data'
+                EMPTY_FILE:
+                  summary: El archivo llegó sin contenido
+                  value:
+                    status: error
+                    error: FILE_REQUIRED
+                    message: El archivo enviado está vacío
+                UNEXPECTED_FILE_FIELD:
+                  summary: El archivo viene en un campo que no es document
+                  value:
+                    status: error
+                    error: UNEXPECTED_FILE_FIELD
+                    message: Se espera un solo archivo, en el campo document
+                INVALID_DOCUMENT_TYPE:
+                  summary: Tipo de documento ausente o inexistente
+                  value:
+                    status: error
+                    error: INVALID_DOCUMENT_TYPE
+                    message: 'El campo type debe ser uno de: user_document, driver_license'
+                INVALID_ID:
+                  $ref: '#/components/examples/INVALID_ID'
+                UNREADABLE_FORM:
+                  summary: Formulario multipart incompleto o mal armado
+                  value:
+                    status: error
+                    error: BAD_REQUEST
+                    message: El formulario multipart no se pudo leer
+                TOO_MANY_FIELDS:
+                  summary: Más de 5 campos de texto, o un valor de más de 1 KB
+                  value:
+                    status: error
+                    error: BAD_REQUEST
+                    message: 'El formulario no es válido: admite el archivo y hasta 5 campos de texto de hasta 1 KB'
+        '404':
+          description: No existe un usuario con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                USER_NOT_FOUND:
+                  $ref: '#/components/examples/USER_NOT_FOUND'
+        '409':
+          description: El usuario ya tiene 10 documentos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                DOCUMENT_LIMIT_REACHED:
+                  summary: Cupo de documentos completo
+                  value:
+                    status: error
+                    error: DOCUMENT_LIMIT_REACHED
+                    message: Un usuario puede tener hasta 10 documentos
+        '413':
+          $ref: '#/components/responses/FileTooLarge'
+        '415':
+          $ref: '#/components/responses/InvalidFileType'
+        '500':
+          $ref: '#/components/responses/UploadServerError'

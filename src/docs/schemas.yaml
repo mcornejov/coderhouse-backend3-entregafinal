@@ -1,0 +1,1263 @@
+# Piezas reutilizables de la documentación: modelos, respuestas, parámetros y ejemplos de error.
+# Los archivos de cada módulo las referencian con $ref en vez de repetirlas.
+components:
+  schemas:
+    ObjectId:
+      type: string
+      description: Identificador de MongoDB (24 caracteres hexadecimales).
+      pattern: '^[0-9a-fA-F]{24}$'
+      example: 665f4d0a8f9a1b001234abcd
+
+    UserRole:
+      type: string
+      description: Rol del usuario. `user` es el cliente que hace pedidos y `driver`, el repartidor.
+      enum: [admin, user, driver, store]
+
+    OrderStatus:
+      type: string
+      description: |
+        Estado de un pedido. Ciclo: `created` → `assigned` (al asignarle un repartidor) →
+        `picked_up` → `in_transit` → `delivered`. Se puede cancelar mientras esté `created` o `assigned`.
+      enum: [created, assigned, picked_up, in_transit, delivered, cancelled]
+
+    DeliveryStatus:
+      type: string
+      description: Estado de una entrega. `pending` significa que todavía no tiene repartidor.
+      enum: [pending, assigned, in_transit, delivered, cancelled]
+
+    Priority:
+      type: string
+      description: Prioridad de un pedido y de su entrega.
+      enum: [low, normal, high]
+
+    ProductStatus:
+      type: string
+      description: Lo calcula la API a partir del stock; no se envía.
+      enum: [available, out_of_stock]
+
+    DocumentType:
+      type: string
+      description: |
+        Tipo de documento de un archivo subido. Define la carpeta del servidor donde queda:
+        `user_document` en `uploads/documents`, `driver_license` en `uploads/licenses` y
+        `delivery_proof` en `uploads/proofs`.
+      enum: [user_document, driver_license, delivery_proof]
+
+    UserDocumentType:
+      type: string
+      description: |
+        Tipos de documento que admite un usuario: `user_document` (documento de identidad u
+        otro documento personal) y `driver_license` (licencia de conducir).
+      enum: [user_document, driver_license]
+
+    # ---------- Respuestas ----------
+    SuccessResponse:
+      type: object
+      description: Forma de toda respuesta exitosa que devuelve datos.
+      required: [status, payload]
+      properties:
+        status:
+          type: string
+          enum: [success]
+        payload:
+          description: Datos de la respuesta; un objeto o un arreglo, según el endpoint.
+
+    Pagination:
+      type: object
+      description: Posición de la página dentro de un listado. Acompaña a `payload` en toda respuesta de un listado.
+      required: [page, limit, total, totalPages]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          description: Página devuelta.
+          example: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Tamaño de página aplicado.
+          example: 10
+        total:
+          type: integer
+          minimum: 0
+          description: Cantidad de resultados que cumplen los filtros, en todas las páginas.
+          example: 37
+        totalPages:
+          type: integer
+          minimum: 0
+          description: Cantidad de páginas con ese tamaño. Una página posterior a la última llega con `payload` vacío.
+          example: 4
+
+    MessageResponse:
+      type: object
+      description: Respuesta exitosa que solo lleva un mensaje.
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          enum: [success]
+        message:
+          type: string
+      example:
+        status: success
+        message: Logs generados correctamente
+
+    HealthStatus:
+      type: object
+      description: Estado general de la API. No incluye datos de configuración.
+      required: [environment, uptime, timestamp, database]
+      properties:
+        environment:
+          type: string
+          enum: [development, test, production]
+          description: Entorno de ejecución (`NODE_ENV`).
+        uptime:
+          type: integer
+          minimum: 0
+          description: Segundos que lleva en marcha el proceso.
+        timestamp:
+          type: string
+          format: date-time
+          description: Fecha y hora de la consulta.
+        database:
+          type: string
+          enum: [connected]
+          description: Estado de la conexión con MongoDB. Sin conexión, el endpoint responde 503.
+      example:
+        environment: production
+        uptime: 3725
+        timestamp: '2026-12-07T10:45:12.304Z'
+        database: connected
+
+    HealthResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              $ref: '#/components/schemas/HealthStatus'
+
+    ErrorResponse:
+      type: object
+      description: Forma única de toda respuesta de error de la API.
+      required: [status, error, message]
+      properties:
+        status:
+          type: string
+          enum: [error]
+        error:
+          type: string
+          description: Código estable del error, pensado para que el cliente decida qué hacer.
+          example: ORDER_NOT_FOUND
+        message:
+          type: string
+          description: Explicación legible del problema.
+          example: No se encontró el pedido solicitado
+        details:
+          description: |
+            Solo con `NODE_ENV=development`: la lista de problemas de una validación o el mensaje
+            técnico original. En producción nunca se envía.
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+      example:
+        status: error
+        error: ORDER_NOT_FOUND
+        message: No se encontró el pedido solicitado
+
+    # ---------- Archivos ----------
+    Document:
+      type: object
+      description: |
+        Metadatos de un archivo subido. El archivo queda en una carpeta del servidor; en la base
+        de datos solo se guarda esta referencia, dentro del usuario o del pedido al que pertenece.
+      required: [originalName, fileName, path, mimeType, size, type, uploadedAt]
+      properties:
+        originalName:
+          type: string
+          maxLength: 255
+          description: Nombre que tenía el archivo en el equipo de quien lo subió.
+        fileName:
+          type: string
+          description: Nombre único con que quedó guardado, generado por el servidor.
+        path:
+          type: string
+          description: Ruta del archivo a partir de la carpeta de cargas (`uploads`, salvo que se configure otra). No incluye la ubicación de esa carpeta en el servidor.
+        mimeType:
+          type: string
+          enum: [application/pdf, image/jpeg, image/png, image/webp]
+        size:
+          type: integer
+          minimum: 1
+          maximum: 5242880
+          description: Tamaño en bytes.
+        type:
+          $ref: '#/components/schemas/DocumentType'
+        uploadedAt:
+          type: string
+          format: date-time
+      example:
+        originalName: cedula.pdf
+        fileName: 1796613342261-9888f468cc6ed883.pdf
+        path: uploads/documents/1796613342261-9888f468cc6ed883.pdf
+        mimeType: application/pdf
+        size: 48213
+        type: user_document
+        uploadedAt: '2026-12-07T10:15:42.270Z'
+
+    OrderProof:
+      type: object
+      nullable: true
+      description: |
+        Comprobante de entrega de un pedido, con los mismos campos que `Document` y `type`
+        siempre `delivery_proof`. Es `null` mientras no se haya subido uno.
+        (Se define aparte porque en OpenAPI 3.0 un valor que admite `null` debe declarar su tipo.)
+      required: [originalName, fileName, path, mimeType, size, type, uploadedAt]
+      properties:
+        originalName:
+          type: string
+          maxLength: 255
+        fileName:
+          type: string
+        path:
+          type: string
+        mimeType:
+          type: string
+          enum: [application/pdf, image/jpeg, image/png, image/webp]
+        size:
+          type: integer
+          minimum: 1
+          maximum: 5242880
+        type:
+          type: string
+          enum: [delivery_proof]
+        uploadedAt:
+          type: string
+          format: date-time
+      example:
+        originalName: entrega-firmada.jpg
+        fileName: 1796613342324-f152822518dc94d3.jpg
+        path: uploads/proofs/1796613342324-f152822518dc94d3.jpg
+        mimeType: image/jpeg
+        size: 183540
+        type: delivery_proof
+        uploadedAt: '2026-12-07T10:21:05.118Z'
+
+    UserDocumentUpload:
+      type: object
+      description: Formulario `multipart/form-data` para subir un documento de un usuario.
+      required: [type, document]
+      properties:
+        type:
+          $ref: '#/components/schemas/UserDocumentType'
+        document:
+          type: string
+          format: binary
+          description: El archivo. PDF, JPEG, PNG o WebP de hasta 5 MB.
+
+    OrderProofUpload:
+      type: object
+      description: Formulario `multipart/form-data` para subir el comprobante de un pedido.
+      required: [proof]
+      properties:
+        proof:
+          type: string
+          format: binary
+          description: El archivo. PDF, JPEG, PNG o WebP de hasta 5 MB.
+        type:
+          type: string
+          enum: [delivery_proof]
+          description: Opcional (vacío cuenta como no enviado). El comprobante siempre se guarda como `delivery_proof`; si se envía otro valor, la carga se rechaza.
+
+    # ---------- Usuarios ----------
+    User:
+      type: object
+      description: Usuario de ShipNow. La contraseña nunca se devuelve.
+      required: [_id, firstName, lastName, email, role, isAvailable, documents, createdAt, updatedAt]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/UserRole'
+        isAvailable:
+          type: boolean
+          description: Indica si un repartidor puede tomar una entrega. Pasa a `false` mientras tiene una en curso.
+        documents:
+          type: array
+          maxItems: 10
+          description: Metadatos de los documentos subidos con `POST /api/users/{uid}/documents`, del más antiguo al más nuevo. Su `type` es `user_document` o `driver_license`.
+          items:
+            $ref: '#/components/schemas/Document'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      example:
+        _id: 6b0d513fc67316526a3a14f6
+        firstName: Camila
+        lastName: Torres
+        email: camila.torres@test.com
+        role: user
+        isAvailable: true
+        documents: []
+        createdAt: '2026-11-30T10:34:39.142Z'
+        updatedAt: '2026-11-30T10:34:39.142Z'
+
+    UserSummary:
+      type: object
+      description: Resumen de un usuario, tal como aparece dentro de un pedido o de una entrega.
+      required: [_id, firstName, lastName, email]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+      example:
+        _id: 6b0d513fc67316526a3a14f6
+        firstName: Camila
+        lastName: Torres
+        email: camila.torres@test.com
+
+    DeliveryDriver:
+      type: object
+      nullable: true
+      description: |
+        Repartidor de una entrega, con los mismos campos que `UserSummary`. Es `null` si la entrega
+        nunca tuvo repartidor: mientras está `pending`, o si se canceló antes de asignarla.
+        (Se define aparte porque en OpenAPI 3.0 un valor que admite `null` debe declarar su tipo.)
+      required: [_id, firstName, lastName, email]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+      example:
+        _id: 6b0d513fc67316526a3a14f7
+        firstName: Diego
+        lastName: Rojas
+        email: diego.rojas@test.com
+
+    UserInput:
+      type: object
+      description: Datos para registrar un usuario. Los largos de los textos se miden sin los espacios de los extremos.
+      required: [firstName, lastName, email, password]
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          description: Entre 8 caracteres y 72 bytes (los caracteres acentuados ocupan más de un byte). Se guarda como hash y nunca se devuelve.
+        role:
+          allOf:
+            - $ref: '#/components/schemas/UserRole'
+          default: user
+      example:
+        firstName: Camila
+        lastName: Torres
+        email: camila.torres@test.com
+        password: clave-segura-123
+        role: user
+
+    UserUpdate:
+      type: object
+      description: Campos que se pueden modificar; hay que enviar al menos uno de ellos. El email y la contraseña no se cambian, y cualquier otro campo se ignora.
+      minProperties: 1
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        role:
+          $ref: '#/components/schemas/UserRole'
+      example:
+        firstName: Camila Andrea
+
+    UserResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              $ref: '#/components/schemas/User'
+
+    UserListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/User'
+
+    # ---------- Pedidos ----------
+    OrderItem:
+      type: object
+      description: Item de un pedido.
+      required: [name, quantity, price]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        price:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100000000
+          description: Precio unitario.
+      example:
+        name: Caja mediana
+        quantity: 2
+        price: 1500
+
+    Order:
+      type: object
+      description: Pedido de un cliente.
+      required: [_id, customer, items, deliveryAddress, total, status, priority, proof, createdAt, updatedAt]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        customer:
+          $ref: '#/components/schemas/UserSummary'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        deliveryAddress:
+          type: string
+        total:
+          type: number
+          format: double
+          description: Suma de cantidad por precio de cada item, redondeada a dos decimales. La calcula la API.
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        priority:
+          $ref: '#/components/schemas/Priority'
+        proof:
+          $ref: '#/components/schemas/OrderProof'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      example:
+        _id: 6b0d513fc67316526a3a14f8
+        customer:
+          _id: 6b0d513fc67316526a3a14f6
+          firstName: Camila
+          lastName: Torres
+          email: camila.torres@test.com
+        items:
+          - name: Caja mediana
+            quantity: 2
+            price: 1500
+        deliveryAddress: Av. Providencia 1234, Santiago
+        total: 3000
+        status: created
+        priority: high
+        proof: null
+        createdAt: '2026-11-30T10:34:39.208Z'
+        updatedAt: '2026-11-30T10:34:39.208Z'
+
+    OrderSummary:
+      type: object
+      description: Resumen de un pedido, tal como aparece dentro de una entrega.
+      required: [_id, customer, deliveryAddress, total, status, priority]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        customer:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Identificador del cliente.
+        deliveryAddress:
+          type: string
+        total:
+          type: number
+          format: double
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        priority:
+          $ref: '#/components/schemas/Priority'
+      example:
+        _id: 6b0d513fc67316526a3a14f8
+        customer: 6b0d513fc67316526a3a14f6
+        deliveryAddress: Av. Providencia 1234, Santiago
+        total: 3000
+        status: assigned
+        priority: high
+
+    OrderInput:
+      type: object
+      description: Datos para crear un pedido. El total y el estado inicial (`created`) los define la API.
+      required: [customer, items, deliveryAddress]
+      properties:
+        customer:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Identificador de un usuario con rol `user`.
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        deliveryAddress:
+          type: string
+          minLength: 5
+          maxLength: 200
+          description: Entre 5 y 200 caracteres, sin contar los espacios de los extremos, y con al menos una letra o un número.
+        priority:
+          allOf:
+            - $ref: '#/components/schemas/Priority'
+          default: normal
+      example:
+        customer: 6b0d513fc67316526a3a14f6
+        items:
+          - name: Caja mediana
+            quantity: 2
+            price: 1500
+        deliveryAddress: Av. Providencia 1234, Santiago
+        priority: high
+
+    OrderStatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+      example:
+        status: picked_up
+
+    OrderResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              $ref: '#/components/schemas/Order'
+
+    OrderListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/Order'
+
+    # ---------- Entregas ----------
+    Delivery:
+      type: object
+      description: Entrega de un pedido. Cada pedido tiene como máximo una.
+      required: [_id, order, driver, status, priority, createdAt, updatedAt]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        order:
+          $ref: '#/components/schemas/OrderSummary'
+        driver:
+          $ref: '#/components/schemas/DeliveryDriver'
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        priority:
+          $ref: '#/components/schemas/Priority'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      example:
+        _id: 6b0d513fc67316526a3a14f9
+        order:
+          _id: 6b0d513fc67316526a3a14f8
+          customer: 6b0d513fc67316526a3a14f6
+          deliveryAddress: Av. Providencia 1234, Santiago
+          total: 3000
+          status: assigned
+          priority: high
+        driver:
+          _id: 6b0d513fc67316526a3a14f7
+          firstName: Diego
+          lastName: Rojas
+          email: diego.rojas@test.com
+        status: assigned
+        priority: high
+        createdAt: '2026-11-30T10:34:39.222Z'
+        updatedAt: '2026-11-30T10:34:39.222Z'
+
+    DeliveryInput:
+      type: object
+      description: Asignación de un repartidor a un pedido.
+      required: [order, driver]
+      properties:
+        order:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Identificador de un pedido en estado `created`.
+        driver:
+          allOf:
+            - $ref: '#/components/schemas/ObjectId'
+          description: Identificador de un usuario con rol `driver` que esté disponible.
+      example:
+        order: 6b0d513fc67316526a3a14f8
+        driver: 6b0d513fc67316526a3a14f7
+
+    DeliveryResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              $ref: '#/components/schemas/Delivery'
+
+    DeliveryListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/Delivery'
+
+    # ---------- Productos ----------
+    Product:
+      type: object
+      required: [_id, name, description, price, stock, status, createdAt, updatedAt]
+      properties:
+        _id:
+          $ref: '#/components/schemas/ObjectId'
+        name:
+          type: string
+        description:
+          type: string
+          description: Texto vacío si el producto se creó sin descripción.
+        price:
+          type: number
+          format: double
+        stock:
+          type: integer
+        status:
+          $ref: '#/components/schemas/ProductStatus'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      example:
+        _id: 6b0d513fc67316526a3a14f5
+        name: Caja mediana
+        description: Caja de cartón de 40 x 30 x 30 cm
+        price: 1500
+        stock: 10
+        status: available
+        createdAt: '2026-11-30T10:34:39.068Z'
+        updatedAt: '2026-11-30T10:34:39.068Z'
+
+    ProductInput:
+      type: object
+      description: Datos para crear un producto. El estado se calcula a partir del stock.
+      required: [name, price]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        price:
+          type: number
+          format: double
+          minimum: 0
+        stock:
+          type: integer
+          minimum: 0
+          default: 0
+      example:
+        name: Caja mediana
+        description: Caja de cartón de 40 x 30 x 30 cm
+        price: 1500
+        stock: 10
+
+    ProductUpdate:
+      type: object
+      description: Campos que se pueden modificar; hay que enviar al menos uno de ellos. Cualquier otro campo se ignora.
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        price:
+          type: number
+          format: double
+          minimum: 0
+        stock:
+          type: integer
+          minimum: 0
+      example:
+        stock: 0
+
+    ProductResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              $ref: '#/components/schemas/Product'
+
+    ProductListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/Product'
+
+    # ---------- Datos de prueba ----------
+    MockUser:
+      type: object
+      description: Usuario simulado, sin guardar (por eso no tiene `_id`) y sin contraseña.
+      required: [firstName, lastName, email, role, isAvailable]
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/UserRole'
+        isAvailable:
+          type: boolean
+      example:
+        firstName: Alejandro
+        lastName: Juárez Zapata
+        email: alejandro.juarez.zapata.abccbe@test.com
+        role: user
+        isAvailable: true
+
+    MockOrder:
+      type: object
+      description: Pedido simulado, sin guardar. Su cliente es un identificador inventado.
+      required: [customer, items, deliveryAddress, total, status, priority]
+      properties:
+        customer:
+          $ref: '#/components/schemas/ObjectId'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        deliveryAddress:
+          type: string
+        total:
+          type: number
+          format: double
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        priority:
+          $ref: '#/components/schemas/Priority'
+      example:
+        customer: adc80c3baba7cc38619dfa4b
+        items:
+          - name: Sobre de documentos
+            quantity: 2
+            price: 18220
+        deliveryAddress: Riera Antonio s/n., Valdemoro
+        total: 36440
+        status: created
+        priority: normal
+
+    MockDelivery:
+      type: object
+      description: Entrega simulada, sin guardar. Pedido y repartidor son identificadores inventados.
+      required: [order, driver, status, priority]
+      properties:
+        order:
+          $ref: '#/components/schemas/ObjectId'
+        driver:
+          type: string
+          nullable: true
+          pattern: '^[0-9a-fA-F]{24}$'
+          description: Identificador inventado de un repartidor, o `null` si la entrega queda `pending`.
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        priority:
+          $ref: '#/components/schemas/Priority'
+      example:
+        order: 128d56a508ea58dc7fb5bcae
+        driver: be698bde64d84d35ae1ede4f
+        status: assigned
+        priority: high
+
+    MockUserListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/MockUser'
+
+    MockOrderListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/MockOrder'
+
+    MockDeliveryListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/MockDelivery'
+
+    MockAmounts:
+      type: object
+      description: |
+        Cantidad de datos a insertar, entre 0 y 100 cada una; al menos una debe ser mayor que 0.
+        `deliveries` no puede superar a `orders`, porque cada entrega se crea para un pedido de la misma carga.
+      properties:
+        users:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+        orders:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+        deliveries:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+      example:
+        users: 10
+        orders: 20
+        deliveries: 5
+
+    MockLoadSummary:
+      type: object
+      description: Resultado de una carga en una colección.
+      required: [insertados, coleccion]
+      properties:
+        insertados:
+          type: integer
+          description: Cantidad de documentos insertados.
+        coleccion:
+          type: string
+          description: Nombre de la colección de MongoDB.
+          enum: [users, orders, deliveries]
+      example:
+        insertados: 10
+        coleccion: users
+
+  parameters:
+    UserId:
+      name: uid
+      in: path
+      required: true
+      description: Identificador del usuario.
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    OrderId:
+      name: oid
+      in: path
+      required: true
+      description: Identificador del pedido.
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    DeliveryId:
+      name: did
+      in: path
+      required: true
+      description: Identificador de la entrega.
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    ProductId:
+      name: pid
+      in: path
+      required: true
+      description: Identificador del producto.
+      schema:
+        $ref: '#/components/schemas/ObjectId'
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Número de página, desde 1.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 999999999
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Cantidad de resultados por página, entre 1 y 100.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 10
+    MockQuantity:
+      name: qty
+      in: query
+      required: false
+      description: Cantidad de datos a generar, entre 1 y 100. Si se omite, se generan 50.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+      example: 2
+
+  responses:
+    InvalidId:
+      description: El identificador de la ruta no tiene formato válido, o la ruta está mal codificada.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            INVALID_ID:
+              $ref: '#/components/examples/INVALID_ID'
+            BAD_REQUEST:
+              $ref: '#/components/examples/BAD_REQUEST'
+
+    InvalidMockAmount:
+      description: '`qty` no es un entero entre 1 y 100.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            INVALID_MOCK_AMOUNT:
+              $ref: '#/components/examples/INVALID_MOCK_AMOUNT'
+
+    PayloadTooLarge:
+      description: El cuerpo de la petición supera los 100 KB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            PAYLOAD_TOO_LARGE:
+              $ref: '#/components/examples/PAYLOAD_TOO_LARGE'
+
+    UnsupportedMediaType:
+      description: El cuerpo viene en una codificación de caracteres o de compresión que la API no soporta.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            UNSUPPORTED_MEDIA_TYPE:
+              $ref: '#/components/examples/UNSUPPORTED_MEDIA_TYPE'
+
+    InternalError:
+      description: Falla inesperada del servidor. Este endpoint no usa la base de datos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            INTERNAL_SERVER_ERROR:
+              $ref: '#/components/examples/INTERNAL_SERVER_ERROR'
+
+    ServerError:
+      description: Falla del servidor o de la base de datos. La respuesta no incluye detalles internos; quedan en el registro del servidor.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            INTERNAL_SERVER_ERROR:
+              $ref: '#/components/examples/INTERNAL_SERVER_ERROR'
+            DATABASE_ERROR:
+              $ref: '#/components/examples/DATABASE_ERROR'
+
+    InvalidFileType:
+      description: El archivo no es de un tipo permitido (PDF, JPEG, PNG o WebP).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            INVALID_FILE_TYPE:
+              $ref: '#/components/examples/INVALID_FILE_TYPE'
+
+    FileTooLarge:
+      description: El archivo supera los 5 MB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            FILE_TOO_LARGE:
+              $ref: '#/components/examples/FILE_TOO_LARGE'
+
+    UploadServerError:
+      description: |
+        No se pudo guardar el archivo o registrar sus metadatos (`UPLOAD_ERROR`; en ese caso el
+        archivo no queda en el servidor), u otra falla del servidor o de la base de datos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            UPLOAD_ERROR:
+              $ref: '#/components/examples/UPLOAD_ERROR'
+            INTERNAL_SERVER_ERROR:
+              $ref: '#/components/examples/INTERNAL_SERVER_ERROR'
+            DATABASE_ERROR:
+              $ref: '#/components/examples/DATABASE_ERROR'
+
+  # Ejemplos de error, con los códigos del diccionario (src/errors/dictionary.js). ROUTE_NOT_FOUND
+  # no está aquí: ningún endpoint lo devuelve, así que se explica en la descripción general.
+  examples:
+    VALIDATION_ERROR:
+      summary: Datos inválidos
+      value:
+        status: error
+        error: VALIDATION_ERROR
+        message: 'Datos inválidos: deliveryAddress debe ser un texto de 5 a 200 caracteres'
+    INVALID_PAGINATION:
+      summary: Página o tamaño de página inválidos
+      value:
+        status: error
+        error: INVALID_PAGINATION
+        message: El parámetro limit debe ser un número entero entre 1 y 100
+    INVALID_ID:
+      summary: Identificador con formato inválido
+      value:
+        status: error
+        error: INVALID_ID
+        message: El identificador no tiene un formato válido
+    INVALID_JSON:
+      summary: Cuerpo que no es JSON válido
+      value:
+        status: error
+        error: INVALID_JSON
+        message: El cuerpo de la petición no es un JSON válido
+    BAD_REQUEST:
+      summary: Ruta mal codificada (por ejemplo, un % incompleto)
+      value:
+        status: error
+        error: BAD_REQUEST
+        message: La petición no se pudo procesar
+    PAYLOAD_TOO_LARGE:
+      summary: Cuerpo de más de 100 KB
+      value:
+        status: error
+        error: PAYLOAD_TOO_LARGE
+        message: El cuerpo de la petición supera el tamaño permitido
+    UNSUPPORTED_MEDIA_TYPE:
+      summary: Codificación del cuerpo no soportada
+      value:
+        status: error
+        error: UNSUPPORTED_MEDIA_TYPE
+        message: La codificación del cuerpo de la petición no está soportada
+    PRODUCT_NOT_FOUND:
+      summary: Producto inexistente o eliminado
+      value:
+        status: error
+        error: PRODUCT_NOT_FOUND
+        message: No se encontró el producto solicitado
+    USER_NOT_FOUND:
+      summary: Usuario inexistente
+      value:
+        status: error
+        error: USER_NOT_FOUND
+        message: No se encontró el usuario solicitado
+    USER_ALREADY_EXISTS:
+      summary: Email ya registrado
+      value:
+        status: error
+        error: USER_ALREADY_EXISTS
+        message: Ya existe un usuario registrado con ese email
+    INVALID_USER_ROLE:
+      summary: Rol inexistente o que no corresponde a la operación
+      value:
+        status: error
+        error: INVALID_USER_ROLE
+        message: 'role debe ser uno de: admin, user, driver, store'
+    USER_HAS_RELATED_DATA:
+      summary: Usuario con pedidos o entregas
+      value:
+        status: error
+        error: USER_HAS_RELATED_DATA
+        message: No se puede eliminar un usuario que tiene pedidos o entregas asociados
+    ORDER_NOT_FOUND:
+      summary: Pedido inexistente
+      value:
+        status: error
+        error: ORDER_NOT_FOUND
+        message: No se encontró el pedido solicitado
+    ORDER_ITEMS_REQUIRED:
+      summary: Pedido sin items
+      value:
+        status: error
+        error: ORDER_ITEMS_REQUIRED
+        message: El pedido debe incluir al menos un item
+    INVALID_ORDER_STATUS:
+      summary: Estado de pedido inexistente
+      value:
+        status: error
+        error: INVALID_ORDER_STATUS
+        message: 'El estado indicado no es válido para un pedido. Estados válidos: created, assigned, picked_up, in_transit, delivered, cancelled'
+    INVALID_STATUS_TRANSITION:
+      summary: Cambio de estado no permitido
+      value:
+        status: error
+        error: INVALID_STATUS_TRANSITION
+        message: 'Un pedido en estado created solo puede pasar a: cancelled'
+    ORDER_ALREADY_DELIVERED:
+      summary: Pedido ya entregado
+      value:
+        status: error
+        error: ORDER_ALREADY_DELIVERED
+        message: El pedido ya fue entregado y no puede modificarse
+    ORDER_ALREADY_CANCELLED:
+      summary: Pedido cancelado
+      value:
+        status: error
+        error: ORDER_ALREADY_CANCELLED
+        message: El pedido fue cancelado y no puede modificarse
+    DELIVERY_NOT_FOUND:
+      summary: Entrega inexistente
+      value:
+        status: error
+        error: DELIVERY_NOT_FOUND
+        message: No se encontró la entrega solicitada
+    INVALID_DELIVERY_STATUS:
+      summary: Estado de entrega inexistente
+      value:
+        status: error
+        error: INVALID_DELIVERY_STATUS
+        message: 'El estado indicado no es válido para una entrega. Estados válidos: pending, assigned, in_transit, delivered, cancelled'
+    DELIVERY_ALREADY_ASSIGNED:
+      summary: Pedido que ya tiene repartidor
+      value:
+        status: error
+        error: DELIVERY_ALREADY_ASSIGNED
+        message: El pedido ya tiene un repartidor asignado
+    DRIVER_NOT_AVAILABLE:
+      summary: Repartidor ocupado
+      value:
+        status: error
+        error: DRIVER_NOT_AVAILABLE
+        message: El repartidor no está disponible para tomar una nueva entrega
+    INVALID_MOCK_AMOUNT:
+      summary: Cantidad de datos de prueba inválida
+      value:
+        status: error
+        error: INVALID_MOCK_AMOUNT
+        message: qty debe ser un número entero entre 1 y 100
+    MOCK_GENERATION_ERROR:
+      summary: La base de datos falló durante la carga
+      value:
+        status: error
+        error: MOCK_GENERATION_ERROR
+        message: No fue posible guardar los datos de prueba
+    DATABASE_ERROR:
+      summary: La base de datos no respondió
+      value:
+        status: error
+        error: DATABASE_ERROR
+        message: No fue posible completar la operación en la base de datos
+    INTERNAL_SERVER_ERROR:
+      summary: Falla inesperada
+      value:
+        status: error
+        error: INTERNAL_SERVER_ERROR
+        message: Error interno del servidor
+    INVALID_FILE_TYPE:
+      summary: Tipo de archivo no permitido
+      value:
+        status: error
+        error: INVALID_FILE_TYPE
+        message: 'Tipo de archivo no permitido (text/plain). Tipos permitidos: application/pdf, image/jpeg, image/png, image/webp'
+    FILE_TOO_LARGE:
+      summary: Archivo de más de 5 MB
+      value:
+        status: error
+        error: FILE_TOO_LARGE
+        message: El archivo supera el tamaño máximo permitido de 5 MB
+    UPLOAD_ERROR:
+      summary: No se pudo guardar el archivo
+      value:
+        status: error
+        error: UPLOAD_ERROR
+        message: No fue posible guardar el archivo
