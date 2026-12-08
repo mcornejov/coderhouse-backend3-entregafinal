@@ -4,6 +4,7 @@ import bcrypt from 'bcrypt';
 import app from '../src/app.js';
 import UserModel from '../src/models/user.model.js';
 import { USER_ROLES } from '../src/constants/index.js';
+import { usersRepository } from '../src/repositories/users.repository.js';
 import { assignDriver, createOrder, createUser, EMPTY_PAGE, PAGE_KEYS, expectError } from './helpers/api.js';
 import { UNKNOWN_ID, validUser } from './helpers/data.js';
 import { clearDatabase } from './helpers/database.js';
@@ -217,6 +218,38 @@ describe('API de usuarios (/api/users)', () => {
         404,
         'USER_NOT_FOUND',
       );
+    });
+
+    it('enviar el rol que el usuario ya tiene no pisa un cambio de rol simultáneo', async () => {
+      const creado = await createUser({ email: 'repartidor@test.com', role: USER_ROLES.DRIVER });
+      const modificar = (cambios) => request(app).put(`/api/users/${creado._id}`).send(cambios);
+      // Entre la lectura y la escritura de esta modificación, otra petición cambia el rol
+      const original = usersRepository.updateById;
+      usersRepository.updateById = async (...argumentos) => {
+        usersRepository.updateById = original;
+        expect((await modificar({ role: USER_ROLES.USER })).status).to.equal(200);
+        return original.apply(usersRepository, argumentos);
+      };
+
+      let response;
+      try {
+        response = await modificar({ role: USER_ROLES.DRIVER, lastName: 'Rojas' });
+      } finally {
+        usersRepository.updateById = original;
+      }
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload).to.include({ lastName: 'Rojas', role: USER_ROLES.USER });
+    });
+
+    it('enviar solo el rol que el usuario ya tiene responde 200 con el usuario sin cambios', async () => {
+      const creado = await createUser();
+
+      const response = await request(app).put(`/api/users/${creado._id}`).send({ role: USER_ROLES.USER });
+
+      expect(response.status).to.equal(200);
+      expect(response.body.payload).to.have.all.keys(USER_KEYS);
+      expect(response.body.payload.updatedAt).to.equal(creado.updatedAt);
     });
   });
 

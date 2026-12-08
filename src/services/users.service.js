@@ -155,7 +155,13 @@ export class UsersService {
     const usuario = await this.#repository.getById(id);
     if (!usuario) throw new AppError(ERRORS.USER_NOT_FOUND);
     const cambiaRol = cambios.role !== undefined && cambios.role !== usuario.role;
-    if (!cambiaRol) return this.#found(await this.#repository.updateById(id, cambios));
+    if (!cambiaRol) {
+      // El rol no cambia: no se escribe, para no pisar un cambio de rol que ocurra entre la
+      // lectura y esta actualización (ese cambio sí revisó los pedidos y las entregas)
+      const { role, ...resto } = cambios;
+      if (Object.keys(resto).length === 0) return usuario;
+      return this.#found(await this.#repository.updateById(id, resto));
+    }
 
     // Un cliente con pedidos o un repartidor con entregas no puede pasar a otro rol
     const mensaje = 'No se puede cambiar el rol de un usuario que tiene pedidos o entregas asociados';
