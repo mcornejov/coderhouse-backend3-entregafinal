@@ -1,8 +1,10 @@
-# Imagen de la API de ShipNow.
-#   docker build -t shipnow-api .
-#   docker run --rm -p 8080:8080 --env-file .env shipnow-api
-# La configuración (MONGODB_URI, JWT_SECRET...) llega al contenedor desde fuera, con --env-file
-# o -e: la imagen no contiene ningún archivo .env.
+# Imagen de la API de ShipNow, construida en dos etapas (multi-stage): la primera instala las
+# dependencias y la segunda, la imagen final, solo lleva lo necesario para ejecutar la API.
+#   docker compose up --build                                  API + MongoDB (docker-compose.yml)
+#   docker build -t shipnow-api .                              solo la imagen
+#   docker run --rm -p 8080:8080 --env-file .env shipnow-api   la API contra una base externa
+# La configuración (MONGODB_URI, JWT_SECRET...) llega al contenedor desde fuera, con Compose,
+# --env-file o -e: la imagen no contiene ningún archivo .env.
 
 # ---------- Etapa 1: dependencias ----------
 # Se instalan aparte para que la imagen final no cargue con pnpm ni con su caché de descargas
@@ -22,9 +24,9 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
 # ---------- Etapa 2: imagen final ----------
-FROM node:22-alpine
+FROM node:22-alpine AS runtime
 
-# Valores por defecto de la imagen; --env-file y -e los reemplazan
+# Valores por defecto de la imagen; Compose, --env-file y -e los reemplazan
 ENV NODE_ENV=production \
     PORT=8080
 
@@ -44,7 +46,9 @@ USER node
 # Puerto en que escucha la API dentro del contenedor (variable PORT)
 EXPOSE 8080
 
-# Docker consulta el health check de la API: responde 200 solo si hay conexión con MongoDB
+# Docker consulta el health check de la API: responde 200 solo si hay conexión con MongoDB.
+# En producción la API no escribe su registro en la consola: queda en logs/combined.log y
+# logs/error.log (`docker logs` solo muestra por qué terminó el proceso, si no pudo seguir)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/health" || exit 1
 

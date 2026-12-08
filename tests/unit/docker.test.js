@@ -93,6 +93,17 @@ describe('Archivos de Docker y cuidado del repositorio', () => {
       expect(lineas.at(-1)).to.equal('CMD ["node", "src/server.js"]');
     });
 
+    it('se construye en dos etapas: la imagen final toma las dependencias ya instaladas de la primera', () => {
+      const etapas = instrucciones('FROM');
+
+      expect(etapas).to.have.length(2);
+      expect(etapas[0]).to.match(/ AS dependencies$/);
+      expect(lineas).to.include('COPY --from=dependencies /app/node_modules ./node_modules');
+      // pnpm solo existe en la primera etapa: ninguna instrucción posterior a la segunda lo usa
+      const final = lineas.slice(lineas.indexOf(etapas[1]));
+      expect(final.filter((linea) => /pnpm|corepack/.test(linea))).to.be.empty;
+    });
+
     it('ejecuta el mismo archivo que npm start', () => {
       const { scripts } = JSON.parse(leer('package.json'));
       expect(scripts.start).to.equal('node src/server.js');
@@ -106,6 +117,54 @@ describe('Archivos de Docker y cuidado del repositorio', () => {
       expect(texto).to.match(/HEALTHCHECK [^\n]*\n\s*CMD wget [^\n]*\/health/);
       expect(texto).to.not.match(/MONGODB_URI|JWT_SECRET|CLIENT_URL/);
       expect(instrucciones('COPY').join('\n')).to.not.include('.env');
+    });
+  });
+
+  describe('docker-compose.yml', () => {
+    const texto = leer('docker-compose.yml');
+    const lineas = entradas('docker-compose.yml');
+    /** Líneas de un servicio: desde su nombre hasta el siguiente bloque del mismo nivel. */
+    const servicio = (nombre) => {
+      const desde = texto.indexOf(`\n  ${nombre}:\n`);
+      const resto = texto.slice(desde + 1);
+      const hasta = resto.search(/\n {0,2}[a-z#]/);
+      return resto.slice(0, hasta === -1 ? undefined : hasta);
+    };
+
+    it('levanta dos servicios: la API, construida con el Dockerfile, y MongoDB', () => {
+      expect(servicio('api')).to.match(/\n {4}build: \.\n/);
+      expect(servicio('mongo')).to.match(/\n {4}image: mongo:\d+\n/);
+      expect(servicio('api')).to.match(/MONGODB_URI: mongodb:\/\/mongo:27017\/\w+/);
+    });
+
+    it('MongoDB tiene healthcheck y la API no inicia hasta que la base esté lista', () => {
+      expect(servicio('mongo')).to.match(/\n {4}healthcheck:\n {6}test: \[.*mongosh.*ping.*\]/);
+      expect(servicio('api')).to.match(/\n {4}depends_on:\n {6}mongo:\n {8}condition: service_healthy\n/);
+    });
+
+    it('entrega a la API todas las variables obligatorias, y el secreto no está escrito en el archivo', () => {
+      for (const variable of ['NODE_ENV', 'PORT', 'MONGODB_URI', 'JWT_SECRET']) {
+        expect(servicio('api'), variable).to.match(new RegExp(`\\n {6}${variable}: \\S`));
+      }
+      expect(lineas.filter((linea) => linea.startsWith('JWT_SECRET:'))).to.have.length(1);
+      expect(servicio('api')).to.match(/JWT_SECRET: \$\{JWT_SECRET:\?[^}]+\}/);
+      // Ninguna cadena de conexión con usuario y clave
+      expect(texto).to.not.match(/:\/\/[^\s/]+:[^\s/]+@/);
+    });
+
+    it('guarda en volúmenes los datos de la base, los registros y los archivos subidos', () => {
+      expect(servicio('mongo')).to.include('- mongo-data:/data/db');
+      expect(servicio('api')).to.include('- api-logs:/app/logs').and.include('- api-uploads:/app/uploads');
+      expect(texto).to.match(/\nvolumes:\n {2}mongo-data:\n {2}api-logs:\n {2}api-uploads:\n/);
+    });
+
+    it('solo la API publica un puerto: la base queda dentro de la red de Compose', () => {
+      expect(servicio('api')).to.match(/\n {4}ports:\n(\s+#.*\n)* {6}- "\$\{PORT:-8080\}:8080"/);
+      expect(servicio('mongo')).to.not.match(/\n {4}ports:/);
+    });
+
+    it('no entra a la imagen: .dockerignore lo excluye', () => {
+      expect(entradas('.dockerignore')).to.include('docker-compose*');
     });
   });
 });

@@ -1,0 +1,55 @@
+# ShipNow con Docker Compose: la API y su base de datos MongoDB.
+#
+#   cp .env.example .env         una sola vez (Compose lee JWT_SECRET desde ese archivo)
+#   docker compose up --build    construye la imagen y levanta los dos servicios
+#   docker compose down          los detiene; con -v borra además los datos
+#
+# Con Compose v1 el comando es `docker-compose` (con guion); el archivo es el mismo.
+
+services:
+  # Base de datos. No publica puertos: solo la API la alcanza, por la red interna de Compose
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    # MongoDB tarda unos segundos en aceptar conexiones: el servicio pasa a "healthy" recién
+    # cuando responde a un ping, y la API espera ese estado para iniciar
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # API. Su propio health check (GET /health) viene de la imagen: HEALTHCHECK del Dockerfile
+  api:
+    build: .
+    image: shipnow-api
+    restart: unless-stopped
+    # La API valida la conexión al arrancar y termina si no hay base de datos:
+    # por eso no se inicia hasta que MongoDB esté listo
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      # "mongo" es el nombre del servicio de más arriba: dentro de la red de Compose es su dirección
+      MONGODB_URI: mongodb://mongo:27017/shipnow
+      # Sin valor por defecto: un secreto no se escribe en un archivo versionado
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET. Copia .env.example como .env o define la variable antes de levantar los servicios}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:5173}
+    ports:
+      # Puerto del equipo (variable PORT del .env; 8080 si no está) -> puerto de la API en el contenedor
+      - "${PORT:-8080}:8080"
+    volumes:
+      # Lo que la API escribe no se pierde al recrear el contenedor
+      - api-logs:/app/logs
+      - api-uploads:/app/uploads
+
+volumes:
+  mongo-data:
+  api-logs:
+  api-uploads:
